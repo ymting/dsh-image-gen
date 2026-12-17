@@ -58,25 +58,54 @@ export interface LoginOutcome {
 }
 export declare class SubscriptionManager {
     private readonly ctx;
+    private readonly fetchForProvider?;
     private readonly pending;
+    private readonly sessions;
+    /** Per-vendor queue so two beginLogin calls cannot both bind before either is tracked. */
+    private readonly loginTails;
+    /** Plugin unload aborts every session. Terminal: a disabled instance must not bind again. */
+    private readonly unload;
     private readonly refreshLocks;
     /** Cheap in-memory expiry cache so badges do not hit credentials on read. */
     private readonly blobCache;
     /** Antigravity needs a per-account project id on every generation call. */
     private readonly projectCache;
-    constructor(ctx: Context);
+    constructor(ctx: Context, fetchForProvider?: ((provider: SubscriptionProvider) => typeof fetch) | undefined);
+    /** Resolve at call time so global fetch mocks remain effective by default. */
+    private fetchFor;
     /** Read a vendor's stored blob, or undefined when signed out. */
     readBlob(vendor: SubscriptionVendor): Promise<SubscriptionBlob | undefined>;
     /** Login status for the settings card; never throws. */
     loginStatus(vendor: SubscriptionVendor): Promise<SubscriptionLoginStatus>;
     /**
+     * Close every OAuth loopback and drop login state that has not reached
+     * token exchange. Waits until each port is free. In-flight exchanges keep
+     * running: the loopback ignores abort once the callback has been accepted.
+     * Plugin unload awaits this so disable does not leave 1455/56121/51121 bound.
+     */
+    dispose(): Promise<void>;
+    /**
      * Begin a login: registers PKCE state, starts the loopback catch server on
      * the vendor-fixed redirect port, and returns the authorize URL for the
      * browser to open. Completion lands in the loopback callback.
+     *
+     * The URL is withheld until the port is bound, and listen errors such as
+     * EADDRINUSE propagate to the login route. Same-vendor calls run one at a
+     * time: the later call observes the earlier session and replaces it, so two
+     * overlapping POSTs cannot each bind and then drop the winner from tracking.
      */
     beginLogin(vendor: SubscriptionVendor): Promise<{
         url: string;
     }>;
+    /** Bind one vendor login after any earlier beginLogin for that vendor has settled. */
+    private openLogin;
+    /**
+     * Stop this vendor's current loopback and wait until its port is free.
+     * The session stays tracked for that wait: once the callback has been
+     * accepted, abort does not cancel token exchange, and plugin unload must
+     * still be able to see the server and wait for it to close.
+     */
+    private cancelVendor;
     /** Loopback callback: validate state, exchange the code, store the blob. */
     private completeLoginFromCallback;
     /** Sign out: clear the blob and the caches. No other setting changes. */
@@ -87,7 +116,7 @@ export declare class SubscriptionManager {
      * stored one is expired (or expiring within the skew window). Single-flight
      * per vendor so concurrent generate calls share one refresh.
      */
-    ensureFresh(vendor: SubscriptionVendor): Promise<SubscriptionBlob>;
+    ensureFresh(vendor: SubscriptionVendor, fetchImpl?: typeof fetch): Promise<SubscriptionBlob>;
     /** Generate one image through the logged-in account. b64 reply decoded host-side. */
     generate(options: {
         vendor: SubscriptionVendor;

@@ -18,7 +18,6 @@ import {
   Info,
   LoaderCircle,
   PanelLeft,
-  PanelLeftClose,
   PanelRight,
   PanelRightClose,
   PencilLine,
@@ -32,15 +31,17 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { DELETE_ROUTE, SAVE_WORKSPACE_ROUTE, STUDIO_ROUTE, thumbUrlFor, isSubscriptionProvider, studioWatermarkCapability, studioModelForMode, studioModelOptionsForMode, studioTargetKey, type CloudImageProvider, type StudioConfigResponse, type StudioGenerateResponse, type StudioGeneratedItem, type StudioProvider, type StudioProviderProfile, type StudioReference, type StudioWatermark } from '../shared.js'
+import { GIF_FRAME_COUNT_MIN, GIF_FRAME_COUNT_MAX, GIF_FRAME_DURATION_MS_MIN, GIF_FRAME_DURATION_MS_MAX, DELETE_ROUTE, SAVE_WORKSPACE_ROUTE, STUDIO_ROUTE, thumbUrlFor, isSubscriptionProvider, studioWatermarkCapability, studioModelForMode, studioModelOptionsForMode, studioTargetKey, type CloudImageProvider, type StudioConfigResponse, type StudioGenerateResponse, type StudioGeneratedItem, type StudioProvider, type StudioProviderProfile, type StudioReference, type StudioWatermark } from '../shared.js'
 import { deleteGalleryItem, getGalleryItems, subscribeGallery, toggleFavoriteGalleryItem, type GalleryItem, saveFavoritePrompt, getFavoritePrompts, deleteFavoritePrompt, subscribeFavorites, addFavoriteFolder, getFavoriteFolders, deleteFavoriteFolder, moveFavoritePrompt, updateFavoritePrompt, type FavoritePrompt, type FavoriteFolder } from './gallery-store.js'
-import { persistGalleryRecord } from './gallery-media.js'
+import { extensionFor, fetchGalleryItemBlob, persistGalleryRecord } from './gallery-media.js'
 import { imageVersionKey } from './image-result-node.js'
-import { studioSession, type StudioViewState } from './studio-session.js'
+import { autoSaveStudioResult, canvasToolbarCenteredGridFitWidth, confirmedProviderSelection, keepSelection, keepStudioComparison, readStudioProviderParams, recreateStudioReferencePreview, rememberStudioProviderParams, resolveStudioProviderPicker, restoreStudioProviderParams, revokeStudioReferencePreviews, saveStudioGalleryEntry, studioDeleteNeedsTombstone, studioDeleteStillOwns, studioFormActionAfterConfigLoad, studioFormReference, studioProviderOutputParamsEqual, studioSession, studioUnmountView, writeStudioProviderParams, type StudioFormState, type StudioProviderOutputParams, type StudioProviderOutputParamsMap, type StudioViewState } from './studio-session.js'
 import { copyImageBlob, downloadBlobUrl, formatRelativeTime } from './browser-image-utils.js'
 import { buildComparisonTargets, comparisonOptionUnion, comparisonOutputOptions, initialComparisonProviders } from './multi-model-compare.js'
 import { WatermarkControl } from './watermark-control.js'
 import { clearStudioTlCanvases, StudioTlCanvas } from './tl/studio-tl-canvas.js'
+import type { CanvasEraseTarget } from './tl/canvas-erase.js'
+import { StudioCanvasGate, studioCanvasLicenseState } from './tl/studio-canvas-gate.js'
 import { pushTlLandings } from './tl/tl-canvas-bridge.js'
 import { GalleryCanvasButton } from './tl/gallery-canvas-button.js'
 import { startGalleryImageDrag } from './tl/gallery-image-transfer.js'
@@ -55,13 +56,15 @@ import {
   hasSubscriptionRatioMismatch,
   localizeQualityOptions,
   localizeRatioOptions,
+  localizeResolutionOptions,
+  studioProfileLabel,
   messageOf,
   useAttachmentImage,
   useInView,
   type RecentItemActions,
 } from './studio-helpers.js'
 import { evictAttachmentCache, fetchAttachmentBlob } from './image-cache.js'
-import { PROVIDER_DEFAULT_QUALITY } from '../openai-output.js'
+import { workbenchGifOutput, PROVIDER_DEFAULT_QUALITY } from '../openai-output.js'
 
 
 const PAGE_SIZE = 12
@@ -69,7 +72,15 @@ const MODEL_DISCOVERY_POLL_MS = 1_000
 const MODEL_DISCOVERY_WINDOW_MS = 12_000
 
 /** Below this workbench width the recent-generations rail folds automatically. */
-const WORKBENCH_NARROW_WIDTH = 560
+// A laptop's right-sidebar seat (#130) is wider than 560 px yet too narrow for
+// three columns: with the rail open the canvas column shrank to ~200 px and its
+// toolbar labels wrapped one glyph per line.
+const WORKBENCH_NARROW_WIDTH = 760
+
+function cssPixels(value: string): number {
+  const parsed = Number.parseFloat(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
 
 type Mode = 'generate' | 'edit'
 type BatchKind = StudioViewState['batchKind'] & string
@@ -93,17 +104,20 @@ const COPY = {
     favPromptApplied: '已填入提示词', favRefApplied: '已加入参考图', favSaveFailed: '收藏失败，请重试',
     generate: '文生图', edit: '图生图', reference: '参考图', optional: '选填', upload: '点击或拖拽图片到此处',
     uploadHint: '支持 JPG / PNG / WebP / GIF，最大 10MB（最多 5 张）', prompt: '提示词 Prompt', clear: '清空', promptPlaceholder: '描述主体、构图、风格、光线与需要出现的文字…（支持 Ctrl+Enter 快捷生成）',
-    provider: 'Provider', model: 'Model', ratio: '比例', quality: '清晰度', subscriptionParameterHint: '所选比例会自动补充到生成提示词中；实际尺寸和清晰度仍由 ChatGPT 决定，请以生成结果为准。', subscriptionRatioMismatch: 'ChatGPT 订阅未按所选比例出图，请查看实际尺寸。', start: '开始生成', generating: '正在生成…', cancelGenerate: '取消生成',
+    provider: 'Provider', showAllProviders: '显示全部服务商', model: 'Model', ratio: '比例', quality: '清晰度', subscriptionParameterHint: '所选比例会自动补充到生成提示词中；实际尺寸和清晰度仍由 ChatGPT 决定，请以生成结果为准。', subscriptionRatioMismatch: 'ChatGPT 订阅未按所选比例出图，请查看实际尺寸。', start: '开始生成', generating: '正在生成…', cancelGenerate: '取消生成',
+    gif: '自定义 GIF 动图', frames: '帧数（2–16）', duration: '每帧时长（20–2000 毫秒）', channelDefault: '渠道默认',
+    invalidGif: '请输入 2–16 的整数帧数和 20–2000 毫秒的帧时长（10 毫秒一档），也可以留空。', gifReference: '生成动图只能使用一张参考图，请移除多余图片。', gifStill: '渠道返回了一张静态图，已保留结果。',
     count: '生成数量', countUnit: '{n} 张', partialSuccess: '已生成 {success} 张图片，{failed} 张失败', generatingCount: '正在生成（共 {count} 张）…',
     batchResult: '本次生成（共 {count} 张）',
     singleModel: '单模型', compareModels: '多模型对比', compareHint: '相同提示词，同时交给多个模型', compareSelect: '选择模型', compareSelected: '已选 {count} 个模型',
     compareNeedTwo: '请至少选择两个已配置模型', compareParameterHint: '不支持所选参数的模型会自动使用默认值', compareAdjusted: '已适配', comparePartial: '{success} 个模型生成成功，{failed} 个失败',
     comparing: '正在对比（共 {count} 个模型）…', compareStart: '开始对比',
+    generatingElapsed: '已等待 {seconds} 秒', generatingHint: '生成通常需要 10–30 秒，请耐心等待',
     saveToGallery: '保存', saveSelected: '保存({count})', savedToGallery: '已保存到画廊', savedSelected: '已保存 {count} 张图片', inGallery: '已保存', needSelectResult: '请先勾选要保存的图片',
     retry: '重新加载', configLoadFailed: '工作台配置加载失败，请检查服务后重试。',
     noProvider: '请先在设置中配置至少一个云端图像 Provider 的 API Key。', selectConfigured: '该 Provider 尚未配置，请先到设置中配置 API Key。',
     needPrompt: '请输入提示词', needReference: '请先添加至少一张参考图', result: '本次结果', continueEdit: '继续编辑（垫图）', regenerate: '再次生成',
-    copy: '复制', copied: '已复制到剪贴板', copyFailed: '复制失败', download: '下载', remove: '删除', fit: '适应窗口', infiniteCanvas: '无限画布', loading: '正在读取图片…', generationFailed: '生成失败', gatewayTimeout: '请求被反向代理中断（超时）：请重试；反复出现需调大代理超时或换直连网络', requestFailed: '请求失败（HTTP {status}）',
+    copy: '复制', copied: '已复制到剪贴板', copyFailed: '复制失败', download: '下载', remove: '删除', fit: '适应窗口', infiniteCanvas: '无限画布', canvasLoading: '正在加载画布…', loading: '正在读取图片…', generationFailed: '生成失败', gatewayTimeout: '请求被反向代理中断（超时）：请重试；反复出现需调大代理超时或换直连网络', requestFailed: '请求失败（HTTP {status}）',
     selectHistory: '从左侧选择一张图片，或在右侧开始新的生成。', created: '生成时间', elapsed: '耗时', dimensions: '尺寸', output: '输出参数',
     closeReference: '移除参考图', uploadInvalid: '请选择有效的图片文件（最大 10MB）', uploadUnreadable: '部分图片读取失败，请重新选择后再试', imageLoadFailed: '图片读取失败',
     fullscreen: '大图全屏', close: '关闭', copyPpt: '复制 Prompt', copiedPrompt: '已复制 Prompt', copiedImage: '已复制图片',
@@ -114,7 +128,7 @@ const COPY = {
     newGeneration: '新建生成', new: '新建',
     configuredCount: 'API 已配置 · {count}', unconfiguredStatus: 'API 未配置', providerStatus: '云端提供商与模型状态',
     configuredSplit: 'API {api} · 订阅 {sub}', subSignedIn: '已登录', subSignedOut: '未登录',
-    collapseSidebar: '折叠最近生成', expandSidebar: '展开最近生成',
+    expandSidebar: '展开最近生成', slimRail: '收窄为缩略图条', expandRail: '展开最近生成栏',
     collapseGenerate: '折叠生成面板', expandGenerate: '展开生成面板', generatePanel: '生成面板',
     findInspiration: '找灵感',
     infiniteCanvasHint: '无限画布与侧边栏会话联动，才是完整功能。打开 DSH 右侧边栏的「图像工作台」即可解锁。',
@@ -131,17 +145,20 @@ const COPY = {
     favPromptApplied: 'Prompt applied', favRefApplied: 'Reference added', favSaveFailed: 'Could not save; please retry',
     generate: 'Text to image', edit: 'Image to image', reference: 'Reference image', optional: 'optional', upload: 'Click or drop images here',
     uploadHint: 'JPG / PNG / WebP / GIF, up to 10MB (max 5)', prompt: 'Prompt', clear: 'Clear', promptPlaceholder: 'Describe the subject, composition, style, lighting, and exact text… (Ctrl+Enter to generate)',
-    provider: 'Provider', model: 'Model', ratio: 'Aspect ratio', quality: 'Quality', subscriptionParameterHint: 'The selected aspect ratio is automatically added to the generation prompt. ChatGPT still determines the final dimensions and quality; check the generated result.', subscriptionRatioMismatch: 'ChatGPT subscription returned a different aspect ratio. Check the actual dimensions.', start: 'Generate', generating: 'Generating…', cancelGenerate: 'Cancel',
+    provider: 'Provider', showAllProviders: 'Show all providers', model: 'Model', ratio: 'Aspect ratio', quality: 'Quality', subscriptionParameterHint: 'The selected aspect ratio is automatically added to the generation prompt. ChatGPT still determines the final dimensions and quality; check the generated result.', subscriptionRatioMismatch: 'ChatGPT subscription returned a different aspect ratio. Check the actual dimensions.', start: 'Generate', generating: 'Generating…', cancelGenerate: 'Cancel',
+    gif: 'Customize animated GIF', frames: 'Frames (2–16)', duration: 'Frame duration (20–2000 ms)', channelDefault: 'Channel default',
+    invalidGif: 'Enter 2–16 whole frames and 20–2000 ms in 10 ms steps, or leave the fields blank.', gifReference: 'Remove extra references to use a single image for GIF editing.', gifStill: 'The channel returned a still image. The result has been kept.',
     count: 'Number of images', countUnit: '{n}', partialSuccess: 'Generated {success} images, {failed} failed', generatingCount: 'Generating ({count} images)…',
     batchResult: 'Generated {count} images',
     singleModel: 'Single model', compareModels: 'Compare models', compareHint: 'Send the same prompt to multiple models', compareSelect: 'Choose models', compareSelected: '{count} models selected',
     compareNeedTwo: 'Select at least two configured models', compareParameterHint: 'Unsupported settings use each model’s default', compareAdjusted: 'Adjusted', comparePartial: '{success} models succeeded, {failed} failed',
     comparing: 'Comparing {count} models…', compareStart: 'Compare models',
+    generatingElapsed: '{seconds}s elapsed', generatingHint: 'Generation usually takes 10–30 seconds',
     saveToGallery: 'Save to Gallery', saveSelected: 'Save selected ({count})', savedToGallery: 'Saved to Gallery', savedSelected: 'Saved {count} images', inGallery: 'In Gallery', needSelectResult: 'Select images to save first',
     retry: 'Retry', configLoadFailed: 'Failed to load studio configuration.',
     noProvider: 'Configure an API key for at least one cloud image provider in Settings.', selectConfigured: 'This provider is not configured. Add its API key in Settings first.',
     needPrompt: 'Enter a prompt', needReference: 'Add at least one reference image first', result: 'Current result', continueEdit: 'Continue editing', regenerate: 'Generate again',
-    copy: 'Copy', copied: 'Copied to clipboard', copyFailed: 'Copy failed', download: 'Download', remove: 'Delete', fit: 'Fit', infiniteCanvas: 'Infinite canvas', loading: 'Loading image…', generationFailed: 'Generation failed', gatewayTimeout: 'The reverse proxy cut the request (timeout): retry; if it repeats, raise the proxy timeout or use a direct network.', requestFailed: 'Request failed (HTTP {status})',
+    copy: 'Copy', copied: 'Copied to clipboard', copyFailed: 'Copy failed', download: 'Download', remove: 'Delete', fit: 'Fit', infiniteCanvas: 'Infinite canvas', canvasLoading: 'Loading canvas…', loading: 'Loading image…', generationFailed: 'Generation failed', gatewayTimeout: 'The reverse proxy cut the request (timeout): retry; if it repeats, raise the proxy timeout or use a direct network.', requestFailed: 'Request failed (HTTP {status})',
     selectHistory: 'Select an image on the left, or start a new generation on the right.', created: 'Created', elapsed: 'Elapsed', dimensions: 'Dimensions', output: 'Output',
     closeReference: 'Remove reference', uploadInvalid: 'Choose a valid image file up to 10MB.', uploadUnreadable: 'Some images could not be read; pick them again.', imageLoadFailed: 'Could not load image',
     fullscreen: 'Fullscreen', close: 'Close', copyPpt: 'Copy Prompt', copiedPrompt: 'Prompt copied', copiedImage: 'Image copied',
@@ -152,7 +169,7 @@ const COPY = {
     newGeneration: 'New generation', new: 'New',
     configuredCount: 'API configured · {count}', unconfiguredStatus: 'Not configured', providerStatus: 'Provider & Model Status',
     configuredSplit: 'API {api} · Sub {sub}', subSignedIn: 'Signed in', subSignedOut: 'Signed out',
-    collapseSidebar: 'Collapse sidebar', expandSidebar: 'Expand recent list',
+    expandSidebar: 'Expand recent list', slimRail: 'Slim thumbnail strip', expandRail: 'Expand recent list',
     collapseGenerate: 'Collapse generate panel', expandGenerate: 'Expand generate panel', generatePanel: 'Generate',
     findInspiration: 'Find inspiration',
     infiniteCanvasHint: 'The infinite canvas is at its best when linked with the sidebar conversation. Open Image Studio from the DSH right sidebar to unlock the full experience.',
@@ -170,16 +187,6 @@ export interface StudioWorkspaceProps {
   path?: string | undefined
   title?: string | undefined
   sessionIds?: readonly string[] | undefined
-}
-
-/**
- * The selection after the gallery reloaded: the fresh record of a saved item,
- * null for a saved item that was deleted, and an unsaved result unchanged.
- */
-export function keepSelection(current: GalleryItem, next: readonly GalleryItem[], previousIds: ReadonlySet<string> | undefined): GalleryItem | null {
-  const fresh = next.find(item => item.id === current.id)
-  if (fresh !== undefined) return fresh
-  return previousIds?.has(current.id) === true ? null : current
 }
 
 export const StudioView: FC<{
@@ -205,12 +212,18 @@ export const StudioView: FC<{
   showInfiniteCanvasHint?: boolean
   onInitialPromptApplied?(): void
   onInitialReferenceApplied?(): void
+  /** Nonce asking the workbench to open the infinite canvas once. */
+  openInfiniteCanvasRequest?: number | undefined
+  onOpenInfiniteCanvasApplied?(): void
   onOpenInspiration?(): void
-}> = ({ locale, credentialEvents, workspace, initialPrompt, initialReference, initialCanvasSurface, showInfiniteCanvasHint, onInitialPromptApplied, onInitialReferenceApplied, onOpenInspiration }) => {
+}> = ({ locale, credentialEvents, workspace, initialPrompt, initialReference, initialCanvasSurface, showInfiniteCanvasHint, openInfiniteCanvasRequest, onOpenInfiniteCanvasApplied, onInitialPromptApplied, onInitialReferenceApplied, onOpenInspiration }) => {
   const [lang, setLang] = useState<'zh' | 'en'>(() => locale?.getSnapshot?.().active?.startsWith('en') ? 'en' : 'zh')
   const [config, setConfig] = useState<StudioConfigResponse | null>(null)
   const [configLoading, setConfigLoading] = useState(true)
   const [configError, setConfigError] = useState<string | null>(null)
+  const [initialConfigSettled, setInitialConfigSettled] = useState(false)
+  // Retrying config must not unmount an open editor before its last edit is persisted.
+  const canvasLicenseState = studioCanvasLicenseState(config, !initialConfigSettled)
   const [items, setItems] = useState<GalleryItem[]>([])
   /** Which rail tab is showing: generation history or the favorites rail. */
   const [railTab, setRailTab] = useState<'recent' | 'favorites'>('recent')
@@ -224,6 +237,7 @@ export const StudioView: FC<{
   const [editPromptFolder, setEditPromptFolder] = useState('')
   const [movingFav, setMovingFav] = useState<{ kind: 'prompt', id: string, folderId: string | undefined } | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [railSlim, setRailSlim] = useState(true)
   /** Manual-only collapse for the right generate form; the form stays put in
    *  narrow seats because it is the primary generation surface. Starts folded
    *  when the studio opens straight into the infinite canvas. */
@@ -232,6 +246,10 @@ export const StudioView: FC<{
   const [generateCollapsed, setGenerateCollapsed] = useState(initialCanvasSurface === 'infinite' && initialPrompt === undefined)
   /** Workbench root, observed so a narrow column (right sidebar) can fold the recent rail. */
   const workbenchRootRef = useRef<HTMLElement | null>(null)
+  const canvasColumnRef = useRef<HTMLElement | null>(null)
+  const canvasToolbarRef = useRef<HTMLDivElement | null>(null)
+  const canvasToolbarNaturalWidthRef = useRef(0)
+  const [canvasToolbarCompact, setCanvasToolbarCompact] = useState(false)
   /** Set once the user toggles the rail by hand; auto-folding then stands down for this mount. */
   const railToggledByUserRef = useRef(false)
   const [visibleLimit, setVisibleLimit] = useState(30)
@@ -249,25 +267,70 @@ export const StudioView: FC<{
   const session = useMemo(() => studioSession(initialCanvasSurface ?? 'preview'), [initialCanvasSurface])
   const sessionState = useSyncExternalStore(session.subscribe, session.getSnapshot)
   const restoredView = useMemo(() => session.view(), [session])
+  const restoredForm = useMemo(() => session.form(), [session])
   const [selected, setSelected] = useState<GalleryItem | null>(() => restoredView?.selected ?? null)
-  const [mode, setMode] = useState<Mode>('generate')
-  const [provider, setProvider] = useState<StudioProvider>('google')
-  const [channel, setChannel] = useState<string | undefined>(undefined)
-  const [model, setModel] = useState('')
-  const [ratio, setRatio] = useState('1:1')
-  const [quality, setQuality] = useState('1K')
-  const [resolution, setResolution] = useState('1K')
-  const [generationQuality, setGenerationQuality] = useState(PROVIDER_DEFAULT_QUALITY)
-  const [watermark, setWatermark] = useState<StudioWatermark>('default')
-  const [prompt, setPrompt] = useState('')
-  const [references, setReferences] = useState<StudioReferenceItem[]>([])
-  const [count, setCount] = useState(1)
+  const [mode, setMode] = useState<Mode>(() => restoredForm?.mode ?? 'generate')
+  const [provider, setProvider] = useState<StudioProvider>(() => restoredForm?.provider ?? 'google')
+  const [channel, setChannel] = useState<string | undefined>(() => restoredForm?.channel)
+  const [model, setModel] = useState(() => restoredForm?.model ?? '')
+  const [ratio, setRatio] = useState(() => restoredForm?.ratio ?? '1:1')
+  const [quality, setQuality] = useState(() => restoredForm?.quality ?? '1K')
+  const [resolution, setResolution] = useState(() => restoredForm?.resolution ?? '1K')
+  const [generationQuality, setGenerationQuality] = useState(() => restoredForm?.generationQuality ?? PROVIDER_DEFAULT_QUALITY)
+  const [watermark, setWatermark] = useState<StudioWatermark>(() => restoredForm?.watermark ?? 'default')
+  const [prompt, setPrompt] = useState(() => restoredForm?.prompt ?? '')
+  // Preview URLs are owned by this mount. File bytes come back from the session
+  // with a new object URL; attachment previews stay empty until their blob is read.
+  const ownedPreviewUrlsRef = useRef(new Set<string>())
+  const ownPreview = (url: string): string => {
+    if (url.startsWith('blob:')) ownedPreviewUrlsRef.current.add(url)
+    return url
+  }
+  const [references, setReferences] = useState<StudioReferenceItem[]>(() =>
+    (restoredForm?.references ?? []).map(reference => ({
+      ...reference,
+      previewUrl: ownPreview(recreateStudioReferencePreview(reference, blob => URL.createObjectURL(blob))),
+    })),
+  )
+  const [requestedCount, setCount] = useState(() => restoredForm?.requestedCount ?? 1)
+  const [gifTarget, setGifTarget] = useState(() => restoredForm?.gifTarget ?? '')
+  const [frameCount, setFrameCount] = useState(() => restoredForm?.frameCount ?? '')
+  const [frameDuration, setFrameDuration] = useState(() => restoredForm?.frameDuration ?? '')
   const [currentBatch, setCurrentBatch] = useState<GalleryItem[] | null>(() => restoredView?.currentBatch ?? null)
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>(() => restoredView?.selectedBatchIds ?? [])
   const [batchKind, setBatchKind] = useState<BatchKind | null>(() => restoredView?.batchKind ?? null)
-  const [comparisonEnabled, setComparisonEnabled] = useState(false)
-  const [comparisonProviderKeys, setComparisonProviderKeys] = useState<string[]>([])
+  const [comparisonEnabled, setComparisonEnabled] = useState(() => restoredForm?.comparisonEnabled ?? false)
+  const [comparisonProviderKeys, setComparisonProviderKeys] = useState<string[]>(() => restoredForm?.comparisonProviderKeys ?? [])
+  const [providerConfirmed, setProviderConfirmed] = useState(() => restoredForm?.providerConfirmed === true)
+  const [showAllProviders, setShowAllProviders] = useState(() => {
+    try {
+      return localStorage.getItem('dsh-ig-studio-show-all-providers') === 'true'
+    } catch {
+      return false
+    }
+  })
+  const [providerParams, setProviderParams] = useState<StudioProviderOutputParamsMap>(() => readStudioProviderParams())
+  const providerParamsRef = useRef(providerParams)
+  providerParamsRef.current = providerParams
+  useEffect(() => {
+    try {
+      localStorage.setItem('dsh-ig-studio-show-all-providers', String(showAllProviders))
+    } catch { /* best effort */ }
+  }, [showAllProviders])
   const isGenerating = sessionState.generating
+  const [generateElapsed, setGenerateElapsed] = useState(0)
+  useEffect(() => {
+    if (!isGenerating) {
+      setGenerateElapsed(0)
+      return
+    }
+    const startedAt = Date.now()
+    setGenerateElapsed(0)
+    const timer = window.setInterval(() => {
+      setGenerateElapsed(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [isGenerating])
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -349,11 +412,85 @@ export const StudioView: FC<{
     return () => { observer.disconnect() }
   }, [])
 
-  const maxReferences = comparisonEnabled
+  const updateCanvasToolbarCompact = useCallback((measureNatural: boolean, columnWidth?: number) => {
+    const column = canvasColumnRef.current
+    const toolbar = canvasToolbarRef.current
+    if (column === null || toolbar === null) return
+    if (measureNatural) {
+      const wasCompact = toolbar.classList.contains('is-compact')
+      if (wasCompact) toolbar.classList.remove('is-compact')
+      const toolbarStyle = getComputedStyle(toolbar)
+      const groups = ['left', 'center', 'right'].map(position => {
+        const group = toolbar.querySelector<HTMLElement>(`.dsh-ig-canvas-toolbar-${position}`)
+        if (group === null) return { gap: 0, childWidths: [] }
+        const groupStyle = getComputedStyle(group)
+        const childWidths = Array.from(group.children)
+          .filter((child): child is HTMLElement => child instanceof HTMLElement)
+          .filter(child => {
+            const childPosition = getComputedStyle(child).position
+            return childPosition !== 'absolute' && childPosition !== 'fixed'
+          })
+          .map(child => child.offsetWidth)
+        return { gap: cssPixels(groupStyle.columnGap), childWidths }
+      })
+      const naturalWidth = canvasToolbarCenteredGridFitWidth({
+        paddingX: cssPixels(toolbarStyle.paddingLeft) + cssPixels(toolbarStyle.paddingRight),
+        gridGap: cssPixels(toolbarStyle.columnGap),
+        groups,
+      })
+      if (naturalWidth > 0) canvasToolbarNaturalWidthRef.current = naturalWidth
+      if (wasCompact) toolbar.classList.add('is-compact')
+    }
+    const naturalWidth = canvasToolbarNaturalWidthRef.current
+    if (naturalWidth <= 0) return
+    const compact = (columnWidth ?? column.clientWidth) < naturalWidth
+    setCanvasToolbarCompact(previous => previous === compact ? previous : compact)
+  }, [])
+
+  // The canvas column is what the toolbar must fit, whatever the panels beside it do.
+  useEffect(() => {
+    const column = canvasColumnRef.current
+    if (column === null || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) updateCanvasToolbarCompact(false, entry.contentRect.width)
+    })
+    observer.observe(column)
+    return () => { observer.disconnect() }
+  }, [updateCanvasToolbarCompact])
+
+  const activeProfile = useMemo(() => config?.providers.find(item => item.provider === provider && item.channel === channel), [config, provider, channel])
+  const gifAvailable = !comparisonEnabled && (mode === 'edit' ? activeProfile?.supportsGifEditing : activeProfile?.supportsGif)
+  const target = studioTargetKey(provider, channel)
+  const providerPicker = useMemo(
+    () => resolveStudioProviderPicker(config?.providers ?? [], target, showAllProviders),
+    [config, target, showAllProviders],
+  )
+  useEffect(() => {
+    if (!providerConfirmed || activeProfile === undefined) return
+    const current = { ratio, quality, resolution, generationQuality, watermark }
+    if (studioProviderOutputParamsEqual(providerParamsRef.current[target], current)) return
+    const nextParams = rememberStudioProviderParams(providerParamsRef.current, target, current)
+    providerParamsRef.current = nextParams
+    setProviderParams(nextParams)
+    writeStudioProviderParams(nextParams)
+  }, [target, ratio, quality, resolution, generationQuality, watermark, providerConfirmed, activeProfile])
+  const useGif = gifAvailable === true && gifTarget === target
+  const count = useGif ? 1 : requestedCount
+  const maxReferences = useGif ? 1 : comparisonEnabled
     ? (comparisonProviderKeys.includes('dashscope') ? 3 : 5)
     : (provider === 'dashscope' ? 3 : 5)
   const referencesRef = useRef(references)
   referencesRef.current = references
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const releasePreviews = (urls: readonly string[]): void => {
+    const dropping = new Set(urls)
+    const stillNeeded = new Set(referencesRef.current.map(item => item.previewUrl).filter(url => !dropping.has(url)))
+    revokeStudioReferencePreviews(urls, stillNeeded)
+    for (const url of urls) {
+      if (!stillNeeded.has(url)) ownedPreviewUrlsRef.current.delete(url)
+    }
+  }
 
   const t = (key: CopyKey, values?: Record<string, string>): string => {
     let text: string = COPY[lang][key]
@@ -373,10 +510,13 @@ export const StudioView: FC<{
 
   useEffect(() => locale?.subscribe?.(() => setLang(locale.getSnapshot().active?.startsWith('en') ? 'en' : 'zh')), [locale])
 
-  // Latest form state for the silent refresher, kept in refs so loadConfig's
+  // Latest form state for the config load, kept in refs so loadConfig's
   // identity stays stable and a refresh never re-runs the initial load.
   const formStateRef = useRef({ provider, channel, model })
   formStateRef.current = { provider, channel, model }
+  // The form captured for this mount. Cleared after the first successful
+  // non-silent load so a later manual retry still applies the active provider.
+  const restoredFormRef = useRef(restoredForm)
 
   const loadConfig = useCallback(async (options?: { silent?: boolean; signal?: AbortSignal }) => {
     const silent = options?.silent === true
@@ -391,35 +531,39 @@ export const StudioView: FC<{
       if (signal?.aborted) return
       if (!response.ok || !('providers' in payload)) throw new Error('error' in payload && payload.error ? payload.error : 'Studio unavailable')
       setConfig(payload)
+      const decision = studioFormActionAfterConfigLoad({
+        silent,
+        restored: silent ? undefined : confirmedProviderSelection(restoredFormRef.current ?? undefined),
+        current: formStateRef.current,
+        payload,
+        // Match the previous silent refresh: the model field is the generate
+        // model. Edit mode displays the edit model separately.
+        mode: 'generate',
+      })
+      if (!silent) {
+        restoredFormRef.current = undefined
+        setProviderConfirmed(true)
+      }
+      if (decision.kind === 'apply') {
+        applyProvider(decision.profile, providerParamsRef.current[studioTargetKey(decision.profile.provider, decision.profile.channel)])
+        if (!silent) setComparisonProviderKeys(initialComparisonProviders(payload.providers, decision.profile.provider, decision.profile.channel))
+      } else if (decision.kind === 'retarget-model') {
+        setModel(decision.model)
+      }
       if (silent) {
-        // Silent refresh: keep the user's in-flight form state (prompt,
-        // parameters, selections). Only reconcile the selected provider's
-        // model when it changed on the host, and drop comparisons that are
-        // no longer signed in / configured.
-        const { provider: currentProvider, channel: currentChannel, model: currentModel } = formStateRef.current
-        const activeProfile = payload.providers.find(item => item.provider === currentProvider && item.channel === currentChannel)
-        if (activeProfile === undefined) {
-          const fallback = payload.providers.find(item => item.provider === payload.activeProvider && item.channel === payload.activeChannel) ?? payload.providers[0]
-          if (fallback !== undefined) applyProvider(fallback)
-        } else if (!studioModelOptionsForMode(activeProfile, 'generate').some(option => option.value === currentModel)) {
-          setModel(activeProfile.model)
-        }
+        // Drop comparisons that are no longer signed in or configured.
+        // Parameters of a provider that is still offered stay as the user left them.
         setComparisonProviderKeys(current => current.filter(selectedKey =>
           payload.providers.some(item => studioTargetKey(item.provider, item.channel) === selectedKey && item.configured)))
-        return payload
-      }
-      const initial = payload.providers.find(item => item.provider === payload.activeProvider && item.channel === payload.activeChannel)
-        ?? payload.providers.find(item => item.provider === payload.activeProvider)
-        ?? payload.providers[0]
-      if (initial !== undefined) {
-        applyProvider(initial)
-        setComparisonProviderKeys(initialComparisonProviders(payload.providers, initial.provider, initial.channel))
       }
       return payload
     } catch (fetchError) {
       if (!silent && !signal?.aborted) setConfigError(messageOf(fetchError))
     } finally {
-      if (!silent && !signal?.aborted) setConfigLoading(false)
+      if (!silent && !signal?.aborted) {
+        setInitialConfigSettled(true)
+        setConfigLoading(false)
+      }
     }
   }, [])
 
@@ -494,18 +638,99 @@ export const StudioView: FC<{
   // keeps the request, and the view on screen is kept for the next mount.
   const viewRef = useRef<StudioViewState>({ selected, currentBatch, selectedBatchIds, batchKind })
   viewRef.current = { selected, currentBatch, selectedBatchIds, batchKind }
-  useEffect(() => () => { session.keepView(viewRef.current) }, [session])
+  const formRef = useRef<StudioFormState | null>(null)
+  formRef.current = {
+    mode,
+    provider,
+    ...(channel === undefined ? {} : { channel }),
+    model,
+    ratio,
+    quality,
+    resolution,
+    generationQuality,
+    watermark,
+    prompt,
+    references: references.map(studioFormReference),
+    requestedCount,
+    gifTarget,
+    frameCount,
+    frameDuration,
+    comparisonEnabled,
+    comparisonProviderKeys,
+    providerConfirmed,
+  }
+  // Prompt and references are kept even when configuration has not succeeded.
+  // providerConfirmed stays false until then, so the next load can still apply
+  // the active provider without dropping the draft.
+  useEffect(() => () => {
+    session.keepView(studioUnmountView(session.view(), viewRef.current, session.pendingDelete()))
+    if (formRef.current === null) return
+    session.keepForm(formRef.current)
+  }, [session])
 
-  // Revoke all reference object URLs on component unmount
+  // This mount's preview URLs. The session keeps the File or attachment, and
+  // the next mount creates new URLs. The revoke waits a microtask so a cleanup
+  // that is immediately followed by the effect running again (the URLs are
+  // still on screen) leaves them in place.
+  const aliveRef = useRef(true)
+  useEffect(() => () => { aliveRef.current = false }, [])
+  const previewLifetimeRef = useRef(0)
   useEffect(() => {
+    const generation = ++previewLifetimeRef.current
     return () => {
-      for (const item of referencesRef.current) {
-        if (item.previewUrl.startsWith('blob:')) {
-          URL.revokeObjectURL(item.previewUrl)
-        }
-      }
+      const generationAtCleanup = generation
+      queueMicrotask(() => {
+        if (previewLifetimeRef.current !== generationAtCleanup) return
+        revokeStudioReferencePreviews([...ownedPreviewUrlsRef.current], new Set())
+        ownedPreviewUrlsRef.current.clear()
+      })
     }
   }, [])
+
+  // Attachment references have no local file. Read the blob and mint a preview
+  // URL; if this mount goes away first, revoke only the URLs that never landed
+  // on a reference that is still showing.
+  useEffect(() => {
+    const pending = referencesRef.current.filter(item => item.previewUrl === '' && item.file === undefined && item.attachment !== undefined)
+    if (pending.length === 0) return
+    let cancelled = false
+    const created: string[] = []
+    void (async () => {
+      const updates = new Map<string, string>()
+      for (const item of pending) {
+        if (cancelled || item.attachment === undefined) break
+        try {
+          const blob = await fetchAttachmentBlob(item.attachment)
+          if (cancelled) break
+          const url = ownPreview(recreateStudioReferencePreview(item, value => URL.createObjectURL(value), blob))
+          if (url.startsWith('blob:')) created.push(url)
+          updates.set(item.id, url)
+        } catch {
+          // The attachment stays on the form; generation can still send it.
+        }
+      }
+      const showing = new Set(referencesRef.current.map(item => item.previewUrl))
+      if (cancelled) {
+        revokeStudioReferencePreviews(created, showing)
+        return
+      }
+      const applied = new Set<string>()
+      const dropped: string[] = []
+      for (const [id, url] of updates) {
+        const waiting = referencesRef.current.some(item => item.id === id && item.previewUrl === '')
+        if (waiting) applied.add(id)
+        else dropped.push(url)
+      }
+      revokeStudioReferencePreviews(dropped, showing)
+      if (applied.size === 0) return
+      setReferences(current => current.map(item => {
+        if (!applied.has(item.id) || item.previewUrl !== '') return item
+        const url = updates.get(item.id)
+        return url === undefined ? item : { ...item, previewUrl: url }
+      }))
+    })()
+    return () => { cancelled = true }
+  }, [session])
 
   // Support Escape to close Lightbox
   useEffect(() => {
@@ -564,13 +789,15 @@ export const StudioView: FC<{
     }
   }, [])
 
-  const activeProfile = useMemo(() => config?.providers.find(item => item.provider === provider && item.channel === channel), [config, provider, channel])
   const requestModel = mode === 'edit' && activeProfile?.editModel ? studioModelForMode(activeProfile, mode) : model
   const configuredCount = config?.providers.filter(item => item.configured).length ?? 0
   // Split badge counts: BYOK keys and subscription sign-ins stay separately
   // visible so a number is never a mixed bag of semantics.
   const apiConfiguredCount = config?.providers.filter(item => item.configured && !isSubscriptionProvider(item.provider)).length ?? 0
   const subscriptionSignedInCount = config?.providers.filter(item => item.configured && isSubscriptionProvider(item.provider)).length ?? 0
+  useLayoutEffect(() => {
+    updateCanvasToolbarCompact(true)
+  }, [updateCanvasToolbarCompact, selected, canvasSurface, generateCollapsed, sidebarCollapsed, lang, fit, zoom, configuredCount, apiConfiguredCount, subscriptionSignedInCount])
   const displayItems = useMemo(() => items.slice(0, visibleLimit), [items, visibleLimit])
   const comparisonProfiles = useMemo(
     () => (config?.providers ?? []).filter(item => item.configured && (mode === 'generate' || item.supportsEditing)),
@@ -590,6 +817,22 @@ export const StudioView: FC<{
   const selectedQuality = singleQualityOpts.some(option => option.value === quality) ? quality : singleQualityOpts[0]?.value ?? quality
   const selectedResolution = resolutionOpts.some(option => option.value === resolution) ? resolution : resolutionOpts[0]?.value
   const selectedGenerationQuality = activeProfile?.generationQualityOptions?.some(option => option.value === generationQuality) ? generationQuality : activeProfile?.defaultGenerationQuality ?? PROVIDER_DEFAULT_QUALITY
+  const canvasEraseTarget = useMemo<CanvasEraseTarget | undefined>(() => {
+    if (activeProfile === undefined) return undefined
+    return {
+      profile: activeProfile,
+      form: {
+        provider,
+        ...(channel === undefined ? {} : { channel }),
+        model: requestModel,
+        quality: selectedQuality,
+        resolution: selectedResolution ?? resolution,
+        generationQuality: selectedGenerationQuality,
+      },
+      ...(workspace?.workspaceId ? { workspaceId: workspace.workspaceId } : {}),
+      ...(workspace?.path ? { workspacePath: workspace.path } : {}),
+    }
+  }, [activeProfile, provider, channel, requestModel, selectedQuality, selectedResolution, resolution, selectedGenerationQuality, workspace?.workspaceId, workspace?.path])
   const watermarkCapability = studioWatermarkCapability(activeProfile, mode)
   const comparisonWatermarkCapabilities = selectedComparisonProfiles.map(profile => studioWatermarkCapability(profile, mode))
   const comparisonWatermarkCapability = comparisonWatermarkCapabilities.find(capability => capability.status === 'supported')
@@ -599,30 +842,41 @@ export const StudioView: FC<{
     () => localizeRatioOptions(comparisonOptionUnion(comparisonProfiles, 'ratioOptions'), lang),
     [comparisonProfiles, lang],
   )
+  // A restored comparison with fewer than two usable providers cannot run and
+  // would hide the single-model control. Drop back to single model once config
+  // is known; before that, keep the restored choice.
+  useEffect(() => {
+    const next = keepStudioComparison(comparisonEnabled, comparisonProfiles.length, config !== null)
+    if (next !== comparisonEnabled) setComparisonEnabled(next)
+  }, [comparisonEnabled, comparisonProfiles.length, config])
 
-  const applyProvider = (profile: StudioProviderProfile) => {
+  const applyProvider = (profile: StudioProviderProfile, remembered?: StudioProviderOutputParams) => {
+    const output = restoreStudioProviderParams(profile, remembered)
     setProvider(profile.provider)
     setChannel(profile.channel)
     setModel(profile.model)
-    setRatio(profile.defaultRatio)
-    setQuality(profile.defaultQuality)
-    setResolution(profile.defaultResolution ?? profile.defaultQuality)
-    setGenerationQuality(profile.defaultGenerationQuality ?? profile.defaultQuality)
-    setWatermark('default')
+    setRatio(output.ratio)
+    setQuality(output.quality)
+    setResolution(output.resolution)
+    setGenerationQuality(output.generationQuality)
+    setWatermark(output.watermark)
     setError(null)
   }
 
   const changeProvider = (value: string, channelId?: string) => {
     const profile = config?.providers.find(item => item.provider === value && (channelId === undefined || item.channel === channelId))
     if (profile !== undefined) {
-      applyProvider(profile)
+      const nextParams = rememberStudioProviderParams(providerParamsRef.current, target, { ratio, quality, resolution, generationQuality, watermark })
+      providerParamsRef.current = nextParams
+      setProviderParams(nextParams)
+      writeStudioProviderParams(nextParams)
+      setProviderConfirmed(true)
+      applyProvider(profile, nextParams[studioTargetKey(profile.provider, profile.channel)])
       const providerMax = value === 'dashscope' ? 3 : 5
       if (referencesRef.current.length > providerMax) {
         const keep = referencesRef.current.slice(0, providerMax)
         const overflow = referencesRef.current.slice(providerMax)
-        for (const item of overflow) {
-          if (item.previewUrl.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl)
-        }
+        releasePreviews(overflow.map(item => item.previewUrl))
         setReferences(keep)
         referencesRef.current = keep
         setError(t('maxReferencesExceeded', { max: String(providerMax) }))
@@ -641,21 +895,24 @@ export const StudioView: FC<{
     setOffset({ x: 0, y: 0 })
   }
 
+  const showView = (next: StudioViewState) => {
+    viewRef.current = next
+    session.keepView(next)
+    setCurrentBatch(next.currentBatch)
+    setSelectedBatchIds(next.selectedBatchIds)
+    setBatchKind(next.batchKind)
+    setSelected(next.selected)
+  }
+
   const selectItem = (item: GalleryItem) => {
-    setCurrentBatch(null)
-    setSelectedBatchIds([])
-    setBatchKind(null)
-    setSelected(item)
+    showView({ selected: item, currentBatch: null, selectedBatchIds: [], batchKind: null })
     // No tab switch: the middle canvas shows the selection; the right panel
     // stays on whatever the user is working in (form or chat).
     resetFit()
   }
 
   const startNew = () => {
-    setCurrentBatch(null)
-    setSelectedBatchIds([])
-    setBatchKind(null)
-    setSelected(null)
+    showView({ selected: null, currentBatch: null, selectedBatchIds: [], batchKind: null })
     resetFit()
   }
 
@@ -725,7 +982,7 @@ export const StudioView: FC<{
       const newItem: StudioReferenceItem = {
         id: `fav-${item.id}-${Date.now()}`,
         attachment: item.attachment,
-        previewUrl: URL.createObjectURL(blob),
+        previewUrl: ownPreview(URL.createObjectURL(blob)),
       }
       const next = [...referencesRef.current, newItem]
       setReferences(next)
@@ -804,7 +1061,7 @@ export const StudioView: FC<{
     const newItems: StudioReferenceItem[] = snapshotted.map((file, idx) => ({
       id: `upload-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
       file,
-      previewUrl: URL.createObjectURL(file),
+      previewUrl: ownPreview(URL.createObjectURL(file)),
     }))
     setReferences(prev => [...prev, ...newItems])
   }
@@ -821,20 +1078,26 @@ export const StudioView: FC<{
     onInitialReferenceApplied?.()
   }, [initialReference, onInitialReferenceApplied])
 
+  const appliedOpenInfiniteRef = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (openInfiniteCanvasRequest === undefined || appliedOpenInfiniteRef.current === openInfiniteCanvasRequest) return
+    appliedOpenInfiniteRef.current = openInfiniteCanvasRequest
+    if (canvasSurface !== 'infinite') {
+      generatePanelBeforeInfiniteRef.current = generateCollapsed
+      setGenerateCollapsed(true)
+      setCanvasSurface('infinite')
+    }
+    onOpenInfiniteCanvasApplied?.()
+  }, [openInfiniteCanvasRequest, canvasSurface, generateCollapsed, onOpenInfiniteCanvasApplied])
+
   const removeReference = (id: string) => {
     const target = referencesRef.current.find(item => item.id === id)
-    if (target && target.previewUrl.startsWith('blob:')) {
-      URL.revokeObjectURL(target.previewUrl)
-    }
+    if (target !== undefined) releasePreviews([target.previewUrl])
     setReferences(prev => prev.filter(item => item.id !== id))
   }
 
   const clearAllReferences = () => {
-    for (const item of referencesRef.current) {
-      if (item.previewUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(item.previewUrl)
-      }
-    }
+    releasePreviews(referencesRef.current.map(item => item.previewUrl))
     setReferences([])
   }
 
@@ -866,7 +1129,7 @@ export const StudioView: FC<{
         return
       }
 
-      const independentUrl = URL.createObjectURL(blob)
+      const independentUrl = ownPreview(URL.createObjectURL(blob))
       const newItem: StudioReferenceItem = {
         id: `item-${targetItem.id}-${Date.now()}`,
         attachment: targetItem.attachment,
@@ -900,7 +1163,7 @@ export const StudioView: FC<{
       .filter(item => mode !== 'edit' || referencesRef.current.length <= 3 || item !== 'dashscope')
     setComparisonProviderKeys(initial)
     if (!['1:1', '3:2', '2:3', '16:9', '9:16'].includes(ratio)) setRatio('1:1')
-    if (!['standard', '1K', '2K', '4K'].includes(quality)) setQuality('1K')
+    if (!['standard', '512', '1K', '2K', '4K'].includes(quality)) setQuality('1K')
   }
 
   const toggleComparisonProvider = (targetKey: string) => {
@@ -917,6 +1180,9 @@ export const StudioView: FC<{
   const submit = async () => {
     if (isGenerating || activeProfile === undefined) return
     if (prompt.trim().length === 0) return setError(t('needPrompt'))
+    if (useGif && mode === 'edit' && references.length > 1) return setError(t('gifReference'))
+    const gifOutput = useGif ? workbenchGifOutput(frameCount, frameDuration) : undefined
+    if (useGif && !gifOutput) return setError(t('invalidGif'))
     if (comparisonEnabled && comparisonTargets.length < 2) return setError(t('compareNeedTwo'))
     if (!comparisonEnabled && !activeProfile.configured) return setError(t('selectConfigured'))
     if (mode === 'edit' && references.length === 0) return setError(t('needReference'))
@@ -931,6 +1197,61 @@ export const StudioView: FC<{
     // Results go through the session, so a workbench mounted when they arrive
     // shows them even if this one was left in the meantime.
     let outcome: Parameters<typeof session.settle>[1]
+    // Show the batch, and write a lone success into the gallery. Comparisons
+    // and multi-image batches stay opt-in via Save. Auto-save does not land
+    // a preview-mode result on the infinite canvas; that still follows an
+    // explicit save, or a generation that already started on the canvas.
+    const publishGenerated = async (
+      galleryEntries: GalleryItem[],
+      comparison: boolean,
+      requested: number,
+      manyKind: 'multi-model' | 'multi-image',
+      generationNotice: string | undefined,
+    ): Promise<void> => {
+      if (controller.signal.aborted) return
+      if (startedOnInfinite && galleryEntries.length > 0) {
+        pushTlLandings(galleryEntries.map(entry => ({
+          galleryId: entry.id,
+          attachment: entry.attachment,
+          prompt: entry.prompt,
+          provider: entry.provider,
+          model: entry.model,
+        })))
+      }
+      const view: StudioViewState | undefined = galleryEntries.length > 1
+        ? { currentBatch: galleryEntries, selectedBatchIds: [galleryEntries[0]!.id], batchKind: manyKind, selected: galleryEntries[0]! }
+        : galleryEntries.length === 1
+          ? { currentBatch: null, selectedBatchIds: [], batchKind: null, selected: galleryEntries[0]! }
+          : undefined
+      const resultId = view?.selected?.id
+      // Show the result before the gallery write. Cancel during that write
+      // must not drop the image, and a failed write leaves it unsaved.
+      const published = session.settle(controller, { view, notice: generationNotice })
+      outcome = undefined
+      if (!published || resultId === undefined) return
+      const auto = await autoSaveStudioResult({
+        comparison,
+        requestedCount: requested,
+        entries: galleryEntries,
+        galleryIds: new Set(itemsRef.current.map(entry => entry.id)),
+        save: async entry => (await saveGalleryEntry(entry)) ?? entry,
+      })
+      if (auto.error !== undefined) {
+        session.revise(resultId, { error: auto.error })
+        return
+      }
+      if (!auto.saved) return
+      const savedEntry = auto.entries[0]
+      const savedView: StudioViewState | undefined = view === undefined || savedEntry === undefined ? undefined : {
+        ...view,
+        selected: view.selected?.id === savedEntry.id ? savedEntry : view.selected,
+        currentBatch: view.currentBatch?.map(item => item.id === savedEntry.id ? savedEntry : item) ?? null,
+      }
+      session.revise(resultId, {
+        ...(savedView === undefined ? {} : { view: savedView }),
+        ...(generationNotice === undefined ? { notice: t('savedToGallery') } : {}),
+      })
+    }
     try {
       const referencesPayload: StudioReference[] | undefined = mode === 'edit' && references.length > 0
         ? await Promise.all(references.map(async (ref) => {
@@ -970,7 +1291,7 @@ export const StudioView: FC<{
           })
           const payload = await readStudioBody(response)
           if (!response.ok || !('attachment' in payload)) {
-            throw new Error('error' in payload && payload.error ? payload.error : `${target.profile.label}: ${t('generationFailed')}`)
+            throw new Error('error' in payload && payload.error ? payload.error : `${studioProfileLabel(target.profile, lang)}: ${t('generationFailed')}`)
           }
           return { payload, target }
         }))
@@ -1003,29 +1324,15 @@ export const StudioView: FC<{
           ...(workspace?.workspaceId ? { workspaceId: workspace.workspaceId } : {}),
         }))
 
-        outcome = {
-          view: {
-            currentBatch: galleryEntries.length > 1 ? galleryEntries : null,
-            selectedBatchIds: galleryEntries.length > 1 ? [galleryEntries[0]!.id] : [],
-            batchKind: galleryEntries.length > 1 ? 'multi-model' : null,
-            selected: galleryEntries[0]!,
-          },
-          notice: failed > 0
+        await publishGenerated(
+          galleryEntries,
+          true,
+          comparisonTargets.length,
+          'multi-model',
+          failed > 0
             ? t('comparePartial', { success: String(successes.length), failed: String(failed) })
             : galleryEntries.some(hasSubscriptionRatioMismatch) ? t('subscriptionRatioMismatch') : undefined,
-        }
-        // Mirror the comparison batch onto the tldraw infinite canvas, but
-        // only when the user was working there when the request started (see
-        // the single-generation path).
-        if (startedOnInfinite) {
-          pushTlLandings(galleryEntries.map(entry => ({
-            galleryId: entry.id,
-            attachment: entry.attachment,
-            prompt: entry.prompt,
-            provider: entry.provider,
-            model: entry.model,
-          })))
-        }
+        )
         return
       }
 
@@ -1038,6 +1345,7 @@ export const StudioView: FC<{
           ...(selectedResolution === undefined ? {} : { resolution: selectedResolution }),
           ...(provider === 'openai-compat' ? { generationQuality: selectedGenerationQuality } : {}),
           ...(watermarkCapability.status === 'supported' ? { watermark } : {}),
+          ...(gifOutput ? { output: gifOutput } : {}),
           ...(count > 1 ? { count } : {}),
           ...(workspace?.path ? { workspaceRoot: workspace.path } : {}),
           ...(referencesPayload === undefined ? {} : {
@@ -1077,31 +1385,16 @@ export const StudioView: FC<{
         ...(workspace?.workspaceId ? { workspaceId: workspace.workspaceId } : {}),
       }))
 
-      const view: StudioViewState | undefined = galleryEntries.length > 1
-        ? { currentBatch: galleryEntries, selectedBatchIds: [galleryEntries[0]!.id], batchKind: 'multi-image', selected: galleryEntries[0]! }
-        : galleryEntries.length === 1
-          ? { currentBatch: null, selectedBatchIds: [], batchKind: null, selected: galleryEntries[0]! }
-          : undefined
-      // Mirror the generated batch onto the tldraw infinite canvas, but only
-      // when the user was working there when the request started. Preview-mode
-      // generations stay in the preview pane until saved: unsaved attempts
-      // must not pile up on the canvas work surface.
-      if (startedOnInfinite) {
-        pushTlLandings(galleryEntries.map(entry => ({
-          galleryId: entry.id,
-          attachment: entry.attachment,
-          prompt: entry.prompt,
-          provider: entry.provider,
-          model: entry.model,
-        })))
-      }
-
-      outcome = {
-        view,
-        notice: payload.failedCount && payload.failedCount > 0
+      await publishGenerated(
+        galleryEntries,
+        false,
+        count,
+        'multi-image',
+        payload.failedCount && payload.failedCount > 0
           ? t('partialSuccess', { success: String(generatedList.length), failed: String(payload.failedCount) })
+          : payload.gifReturnedStill || payload.items?.some(item => item.gifReturnedStill) ? t('gifStill')
           : galleryEntries.some(hasSubscriptionRatioMismatch) ? t('subscriptionRatioMismatch') : undefined,
-      }
+      )
     } catch (submitError) {
       if (controller.signal.aborted) return
       outcome = { error: messageOf(submitError) }
@@ -1117,11 +1410,12 @@ export const StudioView: FC<{
     if (outcome === undefined || session.delivered(outcome.seq)) return
     session.markDelivered(outcome.seq)
     if (outcome.view !== undefined) {
+      const sameResult = outcome.view.selected?.id !== undefined && outcome.view.selected.id === selected?.id
       setCurrentBatch(outcome.view.currentBatch)
       setSelectedBatchIds(outcome.view.selectedBatchIds)
       setBatchKind(outcome.view.batchKind)
       setSelected(outcome.view.selected)
-      resetFit()
+      if (!sameResult) resetFit()
     }
     if (outcome.error !== undefined) setError(outcome.error)
     if (outcome.notice !== undefined) flash(outcome.notice)
@@ -1153,40 +1447,37 @@ export const StudioView: FC<{
     ? pendingGalleryItems.length === 0
     : selectedBatchItems.length > 0 && pendingGalleryItems.length === 0
 
-  const saveGalleryEntry = async (item: GalleryItem): Promise<GalleryItem> => {
-    let savedTo = item.savedTo
-    const targetRoot = workspace?.path || config?.workspaceRoot
-
-    if (!savedTo) {
-      try {
-        const res = await fetch(SAVE_WORKSPACE_ROUTE, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            attachment: item.attachment,
-            ...(targetRoot ? { workspaceRoot: targetRoot } : {}),
-          }),
-        })
-        if (res.ok) {
+  const saveGalleryEntry = async (item: GalleryItem): Promise<GalleryItem | null> => {
+    const workspaceRoot = workspace?.path || config?.workspaceRoot
+    const token = session.beginSave(item.id)
+    try {
+      const saved = await saveStudioGalleryEntry(item, {
+        ...(workspaceRoot ? { workspaceRoot } : {}),
+        ...(workspace?.workspaceId ? { workspaceId: workspace.workspaceId } : {}),
+        writeWorkspace: async (entry, root) => {
+          const res = await fetch(SAVE_WORKSPACE_ROUTE, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              attachment: entry.attachment,
+              ...(root ? { workspaceRoot: root } : {}),
+            }),
+          })
+          if (!res.ok) return undefined
           const data = await res.json() as { ok: boolean; savedTo?: string }
-          if (data.savedTo) savedTo = data.savedTo
-        }
-      } catch (saveError) {
-        console.warn('Failed to save to workspace:', saveError)
-      }
+          return data.savedTo
+        },
+        persist: async record => session.resultDropped(token) ? true : persistGalleryRecord(record),
+        failureMessage: t('gallerySaveFailed'),
+      })
+      const dropped = session.resultDropped(token)
+      session.endSave(item.id, token, !dropped)
+      return dropped ? null : saved
+    } catch (error) {
+      session.endSave(item.id, token, false)
+      throw error
     }
-
-    const updatedItem: GalleryItem = {
-      ...item,
-      ...(savedTo ? { savedTo } : {}),
-      ...(targetRoot ? { workspacePath: targetRoot } : {}),
-      ...(workspace?.workspaceId ? { workspaceId: workspace.workspaceId } : {}),
-    }
-    if (!(await persistGalleryRecord(updatedItem))) {
-      throw new Error(t('gallerySaveFailed'))
-    }
-    return updatedItem
   }
 
   const handleSaveToGallery = async () => {
@@ -1196,15 +1487,21 @@ export const StudioView: FC<{
 
     const activeId = selected.id
     const settled = await Promise.allSettled(pendingGalleryItems.map(saveGalleryEntry))
-    const saved = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+    const saved = settled.flatMap(result => result.status === 'fulfilled' && result.value !== null ? [result.value] : [])
     if (saved.length === 0) {
       const failed = settled.find(result => result.status === 'rejected')
-      setError(failed?.status === 'rejected' ? messageOf(failed.reason) : t('generationFailed'))
+      if (failed === undefined) return
+      setError(failed.status === 'rejected' ? messageOf(failed.reason) : t('generationFailed'))
       return
     }
     const savedById = new Map(saved.map(item => [item.id, item]))
-    setCurrentBatch(current => current?.map(item => savedById.get(item.id) ?? item) ?? null)
-    setSelected(savedById.get(activeId) ?? saved[0]!)
+    const live = viewRef.current
+    showView({
+      selected: live.selected?.id === activeId ? (savedById.get(activeId) ?? live.selected) : live.selected,
+      currentBatch: live.currentBatch?.map(item => savedById.get(item.id) ?? item) ?? null,
+      selectedBatchIds: live.selectedBatchIds,
+      batchKind: live.batchKind,
+    })
     setError(null)
     // Saving is the "keep this" signal: land the saved images on the infinite
     // canvas even if they were generated in preview mode (dedupe keeps
@@ -1224,6 +1521,20 @@ export const StudioView: FC<{
     const idToDelete = selected.id
     const attachmentId = selected.attachment.attachmentId
     const savedPath = selected.savedTo
+    session.dropResult(idToDelete)
+    const tombstone = studioDeleteNeedsTombstone(isSelectedInGallery, session.saveStored(idToDelete))
+    const remaining = currentBatch?.filter(item => item.id !== idToDelete) ?? null
+    const previousView: StudioViewState = { selected, currentBatch, selectedBatchIds, batchKind }
+    const nextView: StudioViewState = currentBatch === null
+      ? { currentBatch: null, selected: null, selectedBatchIds: selectedBatchIds.filter(id => id !== idToDelete), batchKind }
+      : remaining !== null && remaining.length > 1
+        ? { currentBatch: remaining, selected: remaining[0]!, selectedBatchIds: selectedBatchIds.filter(id => id !== idToDelete), batchKind }
+        : remaining !== null && remaining.length === 1
+          ? { currentBatch: null, selected: remaining[0]!, selectedBatchIds: selectedBatchIds.filter(id => id !== idToDelete), batchKind }
+          : { currentBatch: null, selected: null, selectedBatchIds: [], batchKind }
+    // Block an in-flight save from putting this image back. The prepared view
+    // stays in the session if the workbench unmounts before this finishes.
+    session.prepareDelete(nextView)
     setShowDeleteModal(false)
     try {
       if (deleteWorkspaceFiles && typeof savedPath === 'string' && savedPath.trim().length > 0) {
@@ -1241,41 +1552,66 @@ export const StudioView: FC<{
           throw new Error(reason)
         }
       }
-      if (isSelectedInGallery) {
-        await deleteGalleryItem(idToDelete)
-      }
+      if (tombstone) await deleteGalleryItem(idToDelete)
       evictAttachmentCache(attachmentId)
-      setSelectedBatchIds(current => current.filter(id => id !== idToDelete))
-      if (currentBatch) {
-        const remaining = currentBatch.filter(i => i.id !== idToDelete)
-        if (remaining.length > 1) {
-          setCurrentBatch(remaining)
-          setSelected(remaining[0]!)
-        } else if (remaining.length === 1) {
-          setCurrentBatch(null)
-          setSelected(remaining[0]!)
-        } else {
-          setCurrentBatch(null)
-          setSelected(null)
-        }
-      } else {
-        setSelected(null)
+      const owns = studioDeleteStillOwns(session.view(), nextView)
+      if (owns && aliveRef.current) {
+        showView(nextView)
+        flash(t('deletedToast'))
       }
-      flash(t('deletedToast'))
+      session.finishDelete()
     } catch (delError) {
-      setError(messageOf(delError))
+      const owns = studioDeleteStillOwns(session.view(), nextView)
+      if (owns) {
+        session.restoreResult(idToDelete)
+        viewRef.current = previousView
+        session.keepView(previousView)
+        if (aliveRef.current) setError(messageOf(delError))
+      }
+      session.finishDelete()
     }
   }
 
   const copySelected = async () => {
-    if (image.blob === null) return
-    const ok = await copyImageBlob(image.blob)
+    if (selected === null) return
+    const item = selected
+    const fallbackBlob = image.blob
+    const useOriginal = item.original !== undefined && item.original.mediaType !== 'image/gif'
+    if (!useOriginal && fallbackBlob === null) return
+    const targetOrFallback = (delivered: Blob | null): Blob => {
+      const target = delivered ?? fallbackBlob
+      if (target === null) throw new Error('No image is available to copy')
+      return target
+    }
+    const targetPromise = useOriginal
+      ? fetchGalleryItemBlob(item).then(targetOrFallback, () => targetOrFallback(null))
+      : Promise.resolve(targetOrFallback(null))
+    const ok = await copyImageBlob(targetPromise)
     flash(ok ? t('copiedImage') : t('copyFailed'))
   }
 
   const downloadSelected = () => {
-    if (image.url === null || selected === null) return
-    downloadBlobUrl(image.url, `dsh-${selected.provider}-${selected.id.slice(-8)}.${extension(selected.attachment.mediaType)}`)
+    if (selected === null) return
+    const item = selected
+    if (item.original === undefined || item.original.mediaType === 'image/gif') {
+      if (image.url === null) return
+      downloadBlobUrl(image.url, `dsh-${item.provider}-${item.id.slice(-8)}.${extension(item.attachment.mediaType)}`)
+      return
+    }
+    const displayBlob = image.blob
+    void (async () => {
+      const blob = await fetchGalleryItemBlob(item).catch(() => displayBlob)
+      if (blob === null) {
+        if (image.url !== null) downloadBlobUrl(image.url, `dsh-${item.provider}-${item.id.slice(-8)}.${extension(item.attachment.mediaType)}`)
+        return
+      }
+      const url = URL.createObjectURL(blob)
+      try {
+        downloadBlobUrl(url, `dsh-${item.provider}-${item.id.slice(-8)}.${extensionFor(blob.type || item.attachment.mediaType)}`)
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+    })()
   }
 
   const toggleFavorite = async () => {
@@ -1304,6 +1640,7 @@ export const StudioView: FC<{
       // succeeded (so a failed write cannot silently drop the favorite).
       try {
         const updated = await saveGalleryEntry({ ...selected, isFavorite: true })
+        if (updated === null) return
         setSelected(curr => (curr !== null && curr.id === targetId ? updated : curr))
         if (currentBatch) {
           setCurrentBatch(prev => prev ? prev.map(i => i.id === targetId ? updated : i) : prev)
@@ -1320,7 +1657,7 @@ export const StudioView: FC<{
     const currIdx = currentBatch.findIndex(i => i.id === selected.id)
     if (currIdx === -1) return
     const nextIdx = (currIdx + delta + currentBatch.length) % currentBatch.length
-    setSelected(currentBatch[nextIdx]!)
+    showView({ selected: currentBatch[nextIdx]!, currentBatch, selectedBatchIds, batchKind })
   }
 
   useEffect(() => {
@@ -1350,22 +1687,30 @@ export const StudioView: FC<{
 
   return (
     <section ref={workbenchRootRef} className="dsh-ig-workbench" aria-label={t('title')}>
-      <div className={`dsh-ig-workbench-grid ${sidebarCollapsed ? 'is-sidebar-collapsed' : ''} ${generateCollapsed ? 'is-generate-collapsed' : ''}`}>
+      <div className={`dsh-ig-workbench-grid ${sidebarCollapsed ? 'is-sidebar-collapsed' : ''} ${generateCollapsed ? 'is-generate-collapsed' : ''} ${railSlim && !sidebarCollapsed ? 'is-rail-slim' : ''}`}>
         {!sidebarCollapsed && (
           <aside className="dsh-ig-recent-panel">
             <div className="dsh-ig-panel-title">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span>{railTab === 'recent' ? t('recent') : t('railTabFavorites')}</span>
-                <span className="dsh-ig-count-badge">{railTab === 'recent' ? items.length : (items.filter(item => item.isFavorite).length + favPrompts.length)}</span>
+              {!railSlim && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span>{railTab === 'recent' ? t('recent') : t('railTabFavorites')}</span>
+                  <span className="dsh-ig-count-badge">{railTab === 'recent' ? items.length : (items.filter(item => item.isFavorite).length + favPrompts.length)}</span>
+                </div>
+              )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+                <button
+                  type="button"
+                  className="dsh-ig-collapse-btn dsh-ig-slim-toggle"
+                  onClick={() => {
+                    railToggledByUserRef.current = true
+                    if (!railSlim && railTab === 'favorites') setRailTab('recent')
+                    setRailSlim(!railSlim)
+                  }}
+                  title={railSlim ? t('expandRail') : t('slimRail')}
+                >
+                  {railSlim ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}
+                </button>
               </div>
-              <button
-                type="button"
-                className="dsh-ig-collapse-btn"
-                onClick={() => { railToggledByUserRef.current = true; setSidebarCollapsed(true) }}
-                title={t('collapseSidebar')}
-              >
-                <PanelLeftClose size={15} />
-              </button>
             </div>
             <div className="dsh-ig-rail-tabs" role="tablist">
               <button
@@ -1380,7 +1725,7 @@ export const StudioView: FC<{
                 role="tab"
                 aria-selected={railTab === 'favorites'}
                 className={`dsh-ig-rail-tab ${railTab === 'favorites' ? 'is-active' : ''}`}
-                onClick={() => setRailTab('favorites')}
+                onClick={() => { setRailTab('favorites'); setRailSlim(false) }}
               >{t('railTabFavorites')}</button>
             </div>
             {railTab === 'recent' ? (
@@ -1489,8 +1834,8 @@ export const StudioView: FC<{
           </div>
         )}
 
-        <main className="dsh-ig-canvas-column">
-          <div className="dsh-ig-canvas-toolbar">
+        <main ref={canvasColumnRef} className="dsh-ig-canvas-column">
+          <div ref={canvasToolbarRef} className={`dsh-ig-canvas-toolbar${canvasToolbarCompact ? ' is-compact' : ''}`}>
             <div className="dsh-ig-canvas-toolbar-left">
               {sidebarCollapsed && (
                 <button
@@ -1503,7 +1848,11 @@ export const StudioView: FC<{
                 </button>
               )}
               <div className="dsh-ig-status-badge-wrap">
-                <div className="dsh-ig-status-badge">
+                <div className="dsh-ig-status-badge" title={configuredCount > 0
+                  ? (subscriptionSignedInCount > 0
+                      ? t('configuredSplit', { api: String(apiConfiguredCount), sub: String(subscriptionSignedInCount) })
+                      : t('configuredCount', { count: String(apiConfiguredCount) }))
+                  : t('unconfiguredStatus')}>
                   <span className={`dsh-ig-status-dot ${configuredCount > 0 ? 'is-ready' : 'is-muted'}`} />
                   <span className="dsh-ig-status-text">
                     {configuredCount > 0
@@ -1521,7 +1870,7 @@ export const StudioView: FC<{
                       {config.providers.map(p => (
                         <li key={p.provider} className={p.configured ? 'is-configured' : 'is-missing'}>
                           <div className="dsh-ig-status-item-name">
-                            <strong>{p.label}</strong>
+                            <strong>{studioProfileLabel(p, lang)}</strong>
                             <small>{studioModelForMode(p, mode)}</small>
                           </div>
                           <span className="dsh-ig-status-item-tag">
@@ -1609,7 +1958,9 @@ export const StudioView: FC<{
             </div>
           )}
           {canvasSurface === 'infinite' ? (
-            <StudioTlCanvas lang={lang} />
+            <StudioCanvasGate state={canvasLicenseState} loadingLabel={t('canvasLoading')}>
+              <StudioTlCanvas lang={lang} licenseKey={config?.tldrawLicenseKey} editTarget={canvasEraseTarget} />
+            </StudioCanvasGate>
           ) : (
           <div
             className={`dsh-ig-canvas ${isDragging ? 'is-dragging' : ''}`}
@@ -1621,7 +1972,9 @@ export const StudioView: FC<{
               <div className="dsh-ig-generating-state">
                 <div className="dsh-ig-generation-orbit"><Sparkles size={28} /></div>
                 <strong>{comparisonEnabled ? t('comparing', { count: String(comparisonTargets.length) }) : count > 1 ? t('generatingCount', { count: String(count) }) : t('generating')}</strong>
-                <span>{comparisonEnabled ? comparisonTargets.map(target => target.profile.label).join(' · ') : `${activeProfile?.label ?? ''} · ${requestModel}`}</span>
+                <span>{comparisonEnabled ? comparisonTargets.map(target => studioProfileLabel(target.profile, lang)).join(' · ') : `${activeProfile === undefined ? '' : studioProfileLabel(activeProfile, lang)} · ${requestModel}`}</span>
+                <span className="dsh-ig-generating-elapsed">{t('generatingElapsed', { seconds: String(generateElapsed) })}</span>
+                {generateElapsed >= 15 && <span className="dsh-ig-generating-hint">{t('generatingHint')}</span>}
               </div>
             ) : currentBatch && currentBatch.length > 1 ? (
               <div
@@ -1642,18 +1995,35 @@ export const StudioView: FC<{
                     isActive={selected?.id === batchItem.id}
                     isChecked={selectedBatchIds.includes(batchItem.id)}
                     onSelect={() => {
-                      if (!hasDraggedRef.current) {
-                        setSelected(batchItem)
-                        setSelectedBatchIds(current => current.includes(batchItem.id)
-                          ? current.filter(id => id !== batchItem.id)
-                          : [...current, batchItem.id])
-                      }
+                      if (hasDraggedRef.current || currentBatch === null) return
+                      const nextIds = selectedBatchIds.includes(batchItem.id)
+                        ? selectedBatchIds.filter(id => id !== batchItem.id)
+                        : [...selectedBatchIds, batchItem.id]
+                      showView({ selected: batchItem, currentBatch, selectedBatchIds: nextIds, batchKind })
                     }}
                   />
                 ))}
               </div>
             ) : selected === null ? (
-              <div className="dsh-ig-canvas-empty"><ImagePlus size={36} /><span>{t('selectHistory')}</span></div>
+              <div className="dsh-ig-canvas-empty">
+                <ImagePlus size={36} />
+                <span>{t('selectHistory')}</span>
+                {items.length > 0 && (
+                  <div className="dsh-ig-canvas-quick-row">
+                    {items.slice(0, 4).map(item => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="dsh-ig-canvas-quick"
+                        title={item.prompt}
+                        onClick={() => selectItem(item)}
+                      >
+                        <img src={thumbUrlFor(item.attachment)} alt={item.prompt} draggable={false} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             ) : image.loading ? (
               <>
                 <img
@@ -1674,6 +2044,7 @@ export const StudioView: FC<{
               </>
             ) : image.url !== null ? (
               <img
+                key={selected.id}
                 src={image.url}
                 alt={selected.prompt}
                 draggable={false}
@@ -1699,6 +2070,7 @@ export const StudioView: FC<{
                   className={`dsh-ig-save-gallery-btn ${saveSelectionComplete ? 'is-saved' : ''}`}
                   onClick={() => void handleSaveToGallery()}
                   title={saveButtonLabel}
+                  aria-label={saveButtonLabel}
                   disabled={saveSelectionComplete}
                 >
                   {saveSelectionComplete ? <Check size={15} /> : <BookmarkPlus size={15} />}
@@ -1708,6 +2080,7 @@ export const StudioView: FC<{
                   type="button"
                   onClick={() => void toggleFavorite()}
                   title={selected.isFavorite ? t('favorited') : t('favorite')}
+                  aria-label={selected.isFavorite ? t('favorited') : t('favorite')}
                 >
                   <Heart
                     size={15}
@@ -1716,9 +2089,9 @@ export const StudioView: FC<{
                   />
                   <span>{selected.isFavorite ? t('favorited') : t('favorite')}</span>
                 </button>
-                <button type="button" onClick={() => void copySelected()}><Clipboard size={15} /><span>{t('copy')}</span></button>
-                <button type="button" onClick={downloadSelected}><Download size={15} /><span>{t('download')}</span></button>
-                <button type="button" onClick={() => setShowDeleteModal(true)}><Trash2 size={15} /><span>{t('remove')}</span></button>
+                <button type="button" title={t('copy')} aria-label={t('copy')} onClick={() => void copySelected()}><Clipboard size={15} /><span>{t('copy')}</span></button>
+                <button type="button" title={t('download')} aria-label={t('download')} onClick={downloadSelected}><Download size={15} /><span>{t('download')}</span></button>
+                <button type="button" title={t('remove')} aria-label={t('remove')} onClick={() => setShowDeleteModal(true)}><Trash2 size={15} /><span>{t('remove')}</span></button>
               </div>
             </div>
             <div className="dsh-ig-result-meta"><span>{formatRelativeTime(selected.createdAt, lang)}</span><span>{selected.provider}</span><span>{selected.model}</span><span>{selected.provider === 'chatgpt-sub' ? selected.output : selected.attachment.width && selected.attachment.height ? `${selected.attachment.width} × ${selected.attachment.height}` : '—'}</span>{hasSubscriptionRatioMismatch(selected) && <span>{t('subscriptionRatioMismatch')}</span>}</div>
@@ -1774,7 +2147,7 @@ export const StudioView: FC<{
                   <div className="dsh-ig-reference-grid">
                     {references.map((item, index) => (
                       <div key={item.id} className="dsh-ig-reference-card">
-                        <img src={item.previewUrl} alt={`Ref ${index + 1}`} />
+                        {item.previewUrl !== '' && <img src={item.previewUrl} alt={`Ref ${index + 1}`} />}
                         <button
                           type="button"
                           title={t('closeReference')}
@@ -1837,7 +2210,7 @@ export const StudioView: FC<{
                 </div>
               )
             ) : <>
-              {comparisonProfiles.length >= 2 && (
+              {(comparisonProfiles.length >= 2 || comparisonEnabled) && (
                 <div className="dsh-ig-generation-kind" role="group" aria-label={t('compareModels')}>
                   <button type="button" className={!comparisonEnabled ? 'is-active' : ''} onClick={() => toggleComparison(false)}>{t('singleModel')}</button>
                   <button type="button" className={comparisonEnabled ? 'is-active' : ''} onClick={() => toggleComparison(true)}><Copy size={13} />{t('compareModels')}</button>
@@ -1856,7 +2229,7 @@ export const StudioView: FC<{
                       return (
                         <button key={targetKey} type="button" className={target ? 'is-selected' : ''} aria-pressed={Boolean(target)} onClick={() => toggleComparisonProvider(targetKey)}>
                           <span className="dsh-ig-model-checkmark">{target ? <Check size={12} /> : null}</span>
-                          <span className="dsh-ig-model-copy"><strong>{item.label}</strong><small title={studioModelForMode(item, mode)}>{studioModelForMode(item, mode)}</small></span>
+                          <span className="dsh-ig-model-copy"><strong>{studioProfileLabel(item, lang)}</strong><small title={studioModelForMode(item, mode)}>{studioModelForMode(item, mode)}</small></span>
                           {target && <span className="dsh-ig-model-settings">{[target.ratio, target.resolution, target.quality === target.resolution ? undefined : target.quality, target.generationQuality === PROVIDER_DEFAULT_QUALITY ? undefined : target.generationQuality].filter(Boolean).join(' · ')}{target.adjusted ? <em>{t('compareAdjusted')}</em> : null}</span>}
                         </button>
                       )
@@ -1866,27 +2239,42 @@ export const StudioView: FC<{
                 </div>
                 <div className="dsh-ig-field-grid is-output-grid">
                   <FieldSelect label={t('ratio')} value={ratio} onChange={setRatio} options={comparisonRatioOpts} />
-                  {comparisonResolutionOpts.length > 0 ? <FieldSelect label={lang === 'en' ? 'Resolution' : '分辨率'} value={comparisonResolution} onChange={setResolution} options={comparisonResolutionOpts} /> : null}
+                  {comparisonResolutionOpts.length > 0 ? <FieldSelect label={lang === 'en' ? 'Resolution' : '分辨率'} value={comparisonResolution} onChange={setResolution} options={localizeResolutionOptions(comparisonResolutionOpts, lang)} /> : null}
                   {comparisonGenerationQualityOpts.length > 0 ? <FieldSelect label={lang === 'en' ? 'Generation quality' : '生成质量'} value={comparisonGenerationQuality} onChange={setGenerationQuality} options={comparisonGenerationQualityOpts} /> : null}
                   <WatermarkControl capability={comparisonWatermarkCapability} value={watermark} onChange={setWatermark} lang={lang} />
                 </div>
-                {comparisonWatermarkCapability.status === 'supported' ? <div className="dsh-ig-inline-note">{lang === 'en' ? 'Watermark applies only to models with confirmed support for this operation.' : '水印选项仅用于已确认支持当前操作的模型。'}</div> : null}
-                {comparisonTargets.some(target => target.profile.provider === 'chatgpt-sub') && <div className="dsh-ig-inline-note">{t('subscriptionParameterHint')}</div>}
+                {comparisonWatermarkCapability.status === 'supported' ? <div className="dsh-ig-inline-note is-info">{lang === 'en' ? 'Watermark applies only to models with confirmed support for this operation.' : '水印选项仅用于已确认支持当前操作的模型。'}</div> : null}
+                {comparisonTargets.some(target => target.profile.provider === 'chatgpt-sub') && <div className="dsh-ig-inline-note is-info">{t('subscriptionParameterHint')}</div>}
               </> : <>
-                <div className="dsh-ig-field-grid"><FieldSelect label={t('provider')} value={studioTargetKey(provider, channel)} onChange={changeProfile} options={config.providers.map(item => ({ value: studioTargetKey(item.provider, item.channel), label: `${item.label}${item.configured ? '' : ` · ${t('unconfigured')}`}` }))} /><FieldSelect label={t('model')} value={requestModel} onChange={setModel} options={activeProfile === undefined ? [] : studioModelOptionsForMode(activeProfile, mode)} /></div>
+                <div className="dsh-ig-field-grid">
+                  <div className="dsh-ig-provider-picker">
+                    <FieldSelect label={t('provider')} value={studioTargetKey(provider, channel)} onChange={changeProfile} options={providerPicker.options.map(item => ({ value: studioTargetKey(item.provider, item.channel), label: `${studioProfileLabel(item, lang)}${item.configured ? '' : ` · ${t('unconfigured')}`}` }))} />
+                    {providerPicker.showFilter && <label className="dsh-ig-provider-filter"><input className="dsh-ig-workspace-checkbox" type="checkbox" checked={showAllProviders} onChange={event => setShowAllProviders(event.target.checked)} /><span>{t('showAllProviders')}</span></label>}
+                  </div>
+                  <FieldSelect label={t('model')} value={requestModel} onChange={setModel} options={activeProfile === undefined ? [] : studioModelOptionsForMode(activeProfile, mode)} />
+                </div>
                 <div className="dsh-ig-field-grid is-output-grid">
                   <FieldSelect label={t('ratio')} value={ratio} onChange={setRatio} options={localizeRatioOptions(activeProfile?.ratioOptions ?? [], lang)} />
                   {resolutionOpts.length > 0 ? <FieldSelect label={lang === 'en' ? 'Resolution' : '分辨率'} value={selectedResolution ?? ''} onChange={setResolution} options={resolutionOpts} /> : null}
-                  <FieldSelect label={['openai', 'chatgpt-sub', 'zhipu'].includes(provider) ? (lang === 'en' ? 'Generation quality' : '生成质量') : (lang === 'en' ? 'Resolution' : '分辨率')} value={selectedQuality} onChange={value => { setQuality(value); if (provider === 'openai') setGenerationQuality(value); else setResolution(value) }} options={provider === 'openai-compat' ? singleQualityOpts : localizeQualityOptions(singleQualityOpts, lang)} />
+                  <FieldSelect label={['openai', 'chatgpt-sub', 'zhipu'].includes(provider) ? (lang === 'en' ? 'Generation quality' : '生成质量') : (lang === 'en' ? 'Resolution' : '分辨率')} value={selectedQuality} onChange={value => { setQuality(value); if (provider === 'openai') setGenerationQuality(value); else setResolution(value) }} options={provider === 'openai-compat' ? localizeResolutionOptions(singleQualityOpts, lang) : localizeQualityOptions(singleQualityOpts, lang)} />
                   {activeProfile?.generationQualityOptions ? <FieldSelect label={lang === 'en' ? 'Generation quality' : '生成质量'} value={selectedGenerationQuality} onChange={setGenerationQuality} options={localizeQualityOptions(activeProfile.generationQualityOptions, lang)} /> : null}
                   <WatermarkControl capability={watermarkCapability} value={watermark} onChange={setWatermark} lang={lang} />
                 </div>
-                {provider === 'chatgpt-sub' && <div className="dsh-ig-inline-note">{t('subscriptionParameterHint')}</div>}
-                <div className="dsh-ig-field"><label>{t('count')}</label><div className="dsh-ig-count-row">{[1, 2, 3, 4].map(option => <button key={option} type="button" className={`dsh-ig-count-pill ${count === option ? 'is-active' : ''}`} onClick={() => setCount(option)}>{t('countUnit', { n: String(option) })}</button>)}</div></div>
+                {provider === 'chatgpt-sub' && <div className="dsh-ig-inline-note is-info">{t('subscriptionParameterHint')}</div>}
+                {gifAvailable && <div className="dsh-ig-field">
+                  <label><input type="checkbox" checked={useGif} onChange={event => setGifTarget(event.target.checked ? target : '')} /> {t('gif')}</label>
+                  {useGif && <div className="dsh-ig-field-grid">
+                    <label>{t('frames')}<input className="dsh-ig-input" type="number" min={GIF_FRAME_COUNT_MIN} max={GIF_FRAME_COUNT_MAX} step={1} placeholder={t('channelDefault')} value={frameCount} onChange={event => setFrameCount(event.target.value)} /></label>
+                    <label>{t('duration')}<input className="dsh-ig-input" type="number" min={GIF_FRAME_DURATION_MS_MIN} max={GIF_FRAME_DURATION_MS_MAX} step={10} placeholder={t('channelDefault')} value={frameDuration} onChange={event => setFrameDuration(event.target.value)} /></label>
+                  </div>}
+                </div>}
+                <div className="dsh-ig-field"><label>{t('count')}</label><div className="dsh-ig-count-row">{[1, 2, 3, 4].map(option => <button key={option} type="button" className={`dsh-ig-count-pill ${count === option ? 'is-active' : ''}`} disabled={useGif && option !== 1} onClick={() => setCount(option)}>{t('countUnit', { n: String(option) })}</button>)}</div></div>
               </>}
             </>}
             {configuredCount === 0 && config !== null && <div className="dsh-ig-inline-note">{t('noProvider')}</div>}
             {error !== null && <div className="dsh-ig-form-error">{error}</div>}
+          </div>
+          <div className="dsh-ig-generate-dock">
             {isGenerating ? (
               <button type="button" className="dsh-ig-generate-button is-cancel" onClick={cancelGeneration}>
                 <LoaderCircle className="dsh-ig-spin" size={17} />
@@ -1956,12 +2344,14 @@ export const StudioView: FC<{
             </>
           )}
 
-          <div className="dsh-ig-lightbox-img-wrap" onClick={e => e.stopPropagation()}>
+          <div className="dsh-ig-lightbox-img-wrap">
             {image.url !== null ? (
               <img
+                key={selected.id}
                 className="dsh-ig-lightbox-img"
                 src={image.url}
                 alt={selected.prompt}
+                onClick={e => e.stopPropagation()}
               />
             ) : (
               <div className="dsh-ig-lightbox-loading">
@@ -1992,11 +2382,7 @@ export const StudioView: FC<{
                 type="button"
                 className="dsh-ig-lightbox-btn"
                 title={t('copy')}
-                onClick={async () => {
-                  if (!image.blob) return
-                  const ok = await copyImageBlob(image.blob)
-                  flash(ok ? t('copiedImage') : t('copyFailed'))
-                }}
+                onClick={() => void copySelected()}
               >
                 <Copy size={14} />
                 <span>{t('copy')}</span>

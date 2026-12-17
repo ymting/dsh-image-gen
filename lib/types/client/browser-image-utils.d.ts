@@ -6,8 +6,12 @@
  *  self-contained src; the session canvas keeps them in memory only (no
  *  persistenceKey, nothing touches disk). */
 export declare function blobToDataUrl(blob: Blob): Promise<string>;
-/** Copy an image Blob to the OS clipboard, converting to PNG if required by the browser. */
-export declare function copyImageBlob(blob: Blob): Promise<boolean>;
+/**
+ * Copy an image Blob to the OS clipboard, converting to PNG if required by the browser.
+ * A promise-valued source lets callers invoke clipboard.write inside transient user activation;
+ * the asynchronous fetch and conversion then resolve through the ClipboardItem.
+ */
+export declare function copyImageBlob(source: Blob | Promise<Blob>): Promise<boolean>;
 /** Safely trigger a browser file download by mounting an anchor element into the DOM. */
 export declare function downloadBlobUrl(url: string, filename: string): void;
 /** Human-readable relative time formatter supporting zh and en. */

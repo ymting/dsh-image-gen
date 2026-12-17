@@ -1,6 +1,6 @@
 {
   "name": "dsh-image-gen",
-  "version": "0.11.3-fork.3",
+  "version": "0.13.0-fork.1",
   "description": "Bring ChatGPT-like image generation to DeepSeek Harness — Gemini, OpenAI, Seedream, DashScope, local ComfyUI & more.",
   "type": "module",
   "author": "shanliuling",
@@ -92,7 +92,8 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0 <5",
     "@deepseek-ai/schemastery": ">=3.18.4 <4",
-    "react": ">=18.2.0 <19"
+    "react": ">=18.2.0 <20",
+    "react-dom": ">=18.2.0 <20"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -102,6 +103,9 @@
       "optional": true
     },
     "react": {
+      "optional": true
+    },
+    "react-dom": {
       "optional": true
     }
   },
@@ -136,5 +140,8 @@
     "unrun": "^0.3.1",
     "vitest": "^4.1.8"
   },
-  "packageManager": "pnpm@11.7.0"
+  "packageManager": "pnpm@11.7.0",
+  "dependencies": {
+    "undici": "8.13.1"
+  }
 }

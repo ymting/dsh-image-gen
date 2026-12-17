@@ -1,5 +1,6 @@
 /** User-facing configuration for supported image providers. */
 import z from '@deepseek-ai/schemastery';
+import type { ProviderProxySettings } from './proxy-settings.js';
 import type { CompatEditFormat } from './openai-compatible.js';
 import { ARK_BACKGROUND_MODES, ARK_OUTPUT_FORMATS, DEFAULT_CLOUD_TIMEOUT_MS, DEFAULT_DASHSCOPE_ENDPOINT, DEFAULT_DASHSCOPE_MODEL, DEFAULT_COMFYUI_BASE_URL, DEFAULT_COMFYUI_TIMEOUT_MS, DEFAULT_COMFYUI_WORKFLOW_LABEL, DEFAULT_GOOGLE_ENDPOINT, DEFAULT_GOOGLE_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL, DEFAULT_SEEDREAM_BASE_URL, DEFAULT_SEEDREAM_MODEL, DEFAULT_XAI_BASE_URL, DEFAULT_XAI_MODEL, DEFAULT_ZHIPU_BASE_URL, DEFAULT_ZHIPU_MODEL, DASHSCOPE_API_KEY_ENV, GOOGLE_API_KEY_ENV, IMAGE_PROVIDERS, OPENAI_API_KEY_ENV, OPENAI_COMPAT_API_KEY_ENV, SEEDREAM_API_KEY_ENV, XAI_API_KEY_ENV, ZHIPU_API_KEY_ENV, activeComfyUIWorkflow, resolveComfyUIWorkflows, type OpenAICompatChannel, type ArkBackgroundMode, type ArkOutputFormat, type ArkOutputOptions, type ComfyUIWorkflowEntry, type ImageProvider } from './shared.js';
 export { ARK_BACKGROUND_MODES, ARK_OUTPUT_FORMATS, DEFAULT_CLOUD_TIMEOUT_MS, DEFAULT_DASHSCOPE_ENDPOINT, DEFAULT_DASHSCOPE_MODEL, DEFAULT_COMFYUI_BASE_URL, DEFAULT_COMFYUI_TIMEOUT_MS, DEFAULT_COMFYUI_WORKFLOW_LABEL, DEFAULT_GOOGLE_ENDPOINT, DEFAULT_GOOGLE_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL, DEFAULT_SEEDREAM_BASE_URL, DEFAULT_SEEDREAM_MODEL, DEFAULT_XAI_BASE_URL, DEFAULT_XAI_MODEL, DEFAULT_ZHIPU_BASE_URL, DEFAULT_ZHIPU_MODEL, DASHSCOPE_API_KEY_ENV, GOOGLE_API_KEY_ENV, IMAGE_PROVIDERS, OPENAI_API_KEY_ENV, OPENAI_COMPAT_API_KEY_ENV, SEEDREAM_API_KEY_ENV, XAI_API_KEY_ENV, ZHIPU_API_KEY_ENV, activeComfyUIWorkflow, resolveComfyUIWorkflows, type ArkBackgroundMode, type ArkOutputFormat, type ArkOutputOptions, type ComfyUIWorkflowEntry, type ImageProvider, };
@@ -14,6 +15,7 @@ export type ImageSize = typeof IMAGE_SIZES[number];
 export interface Config {
     /** Opt in to public HTTPS:443 result downloads with pinned DNS and no redirects. */
     strictImageDownloads?: boolean;
+    providerProxies?: ProviderProxySettings;
     /** Refuse web requests when the host connection admission service is absent. */
     requireHostAdmission?: boolean;
     provider?: ImageProvider;
@@ -36,6 +38,7 @@ export interface Config {
     openaiCompatChannels?: OpenAICompatChannel[];
     openaiCompatActiveChannel?: string;
     /** Editing model; empty reuses the generation model. */
+    openaiCompatSupportsGif?: boolean;
     openaiCompatEditModel?: string;
     /** Default quality; empty preserves the upstream default by omitting the field. */
     openaiCompatQuality?: string;
@@ -50,10 +53,12 @@ export interface Config {
       * relays take OpenAI's multipart form; some (e.g. SenseNova) accept the
       * generations endpoint but run edits on their own JSON contract with
       * `images: [{ image_url }]` objects; some take a multipart form whose
-      * `reference_images` field is a JSON array of base64 strings. Defaults to
-      * `multipart`.
+      * `reference_images` field is a JSON array of base64 strings; ModelScope
+      * API-Inference (#140) submits an async image task and polls
+      * `/v1/tasks/{task_id}` — that format also switches generation itself to
+      * the async task flow. Defaults to `multipart`.
       */
-    openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson';
+    openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync';
     /**
      * Extra JSON fields merged into the JSON edit body last (can override the
      * built-in defaults), e.g. SenseNova's `watermark`/`prompt_extend`.
@@ -92,8 +97,9 @@ export interface Config {
      */
     seedreamWatermark?: boolean;
     /**
-     * Ark `background`. Only the edit path can honour `transparent`, and only
-     * when every reference image already carries an alpha channel.
+     * Ark `background`. Before Seedream 5.5 only the edit path can honour
+     * `transparent`, and only when every reference image already carries an
+     * alpha channel.
      */
     seedreamBackground?: ArkBackgroundMode;
     dashscopeEndpoint?: string;
@@ -118,6 +124,12 @@ export interface Config {
     workspaceFolder?: string;
     /** Show the provider switcher beside the chat input. */
     showProviderPill?: boolean;
+    /**
+     * tldraw SDK license key for the infinite canvas. tldraw 5 requires a valid
+     * key in production (HTTPS on a non-loopback host); empty keeps the canvas
+     * in development mode only.
+     */
+    tldrawLicenseKey?: string;
     /** Prune the host request-image cache once at startup and then daily. */
     requestCachePrune?: boolean;
     /** Retain request-image variants for this many days. */
@@ -215,6 +227,8 @@ export declare function withProviderOverrides(config: Config, provider?: ImagePr
  * nothing needs moving.
  */
 export declare function migrateOpenAICompatConfig(config: Config): Config;
+/** Host part of a URL, or null when it cannot be parsed. */
+export declare function hostOf(raw: string): string | null;
 /** The workflow a ComfyUI call runs: the requested name when given, else the active one. */
 export declare function selectComfyUIWorkflow(active: {
     workflows: ComfyUIWorkflowEntry[];

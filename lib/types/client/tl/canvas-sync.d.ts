@@ -15,6 +15,8 @@
  * in the summary) never hit the network.
  */
 import type { Editor } from 'tldraw';
+/** How often the browser asks the host whether this instance is still mirrored. */
+export declare const CANVAS_SYNC_HEARTBEAT_MS = 15000;
 /**
  * Start mirroring one editor into the host canvas-state route.
  * Returns a disposer that stops listening and marks the instance offline.

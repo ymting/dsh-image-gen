@@ -29,5 +29,5 @@ export declare function codexConfig(): CodexConfig;
 export declare function codexAuthorizeUrl(cfg: CodexConfig, pkce: Pkce): string;
 /** Identity fields every Codex API call must carry. */
 export declare function codexIdentityHeaders(blob: SubscriptionBlob): Record<string, string>;
-export declare function codexExchangeCode(cfg: CodexConfig, pkce: Pkce, code: string): Promise<SubscriptionBlob>;
-export declare function codexRefresh(blob: SubscriptionBlob): Promise<SubscriptionBlob>;
+export declare function codexExchangeCode(cfg: CodexConfig, pkce: Pkce, code: string, fetchImpl?: typeof fetch): Promise<SubscriptionBlob>;
+export declare function codexRefresh(blob: SubscriptionBlob, fetchImpl?: typeof fetch): Promise<SubscriptionBlob>;

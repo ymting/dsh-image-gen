@@ -34,7 +34,7 @@ export declare function compareVersions(left: string, right: string): number;
 /** Test seam: pin the version so unit tests never depend on the network. */
 export declare function setAntigravityVersionForTest(version: string | undefined): void;
 /** Fetch and cache the current version once; failures keep the fallback. */
-export declare function initAntigravityVersion(signal?: AbortSignal): Promise<void>;
+export declare function initAntigravityVersion(signal?: AbortSignal, fetchImpl?: typeof fetch): Promise<void>;
 export interface AntigravityConfig {
     clientId: string;
     clientSecret: string;
@@ -42,8 +42,8 @@ export interface AntigravityConfig {
 }
 export declare function antigravityConfig(): AntigravityConfig;
 export declare function antigravityAuthorizeUrl(cfg: AntigravityConfig, pkce: Pkce): string;
-export declare function antigravityExchangeCode(cfg: AntigravityConfig, pkce: Pkce, code: string): Promise<SubscriptionBlob>;
-export declare function antigravityRefresh(blob: SubscriptionBlob): Promise<SubscriptionBlob>;
+export declare function antigravityExchangeCode(cfg: AntigravityConfig, pkce: Pkce, code: string, fetchImpl?: typeof fetch): Promise<SubscriptionBlob>;
+export declare function antigravityRefresh(blob: SubscriptionBlob, fetchImpl?: typeof fetch): Promise<SubscriptionBlob>;
 export interface AntigravityProjectContext {
     projectId: string;
     source: 'account' | 'fallback';
@@ -58,7 +58,7 @@ export declare function antigravityResolveProject(blob: SubscriptionBlob, signal
  * UNSUPPORTED_CLIENT here describes Code Assist, not a universal image ban.
  * Do not invoke onboarding or accept account terms during image generation.
  */
-export declare function antigravityResolveProjectContext(blob: SubscriptionBlob, signal?: AbortSignal): Promise<AntigravityProjectContext>;
+export declare function antigravityResolveProjectContext(blob: SubscriptionBlob, signal?: AbortSignal, fetchImpl?: typeof fetch): Promise<AntigravityProjectContext>;
 /**
  * Build the streamGenerateContent request body for one image generation.
  * Ported from the reference buildImageRequest + the wrapping envelope: no
@@ -89,6 +89,7 @@ export interface AntigravityImageResult {
  */
 export declare function antigravityGenerateImage(options: {
     blob: SubscriptionBlob;
+    fetchImpl?: typeof fetch;
     projectId: string;
     projectContext?: AntigravityProjectContext;
     prompt: string;

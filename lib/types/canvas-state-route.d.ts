@@ -21,7 +21,7 @@ export interface CanvasStateRouteDeps {
     /** Largest accepted selection screenshot in bytes. */
     maxImageBytes: number;
 }
-/** Serve one canvas-state push. */
+/** Serve one canvas-state push or instance-presence heartbeat. */
 export declare function serveCanvasState(req: IncomingMessage, res: ServerResponse, deps: CanvasStateRouteDeps): Promise<void>;
 /**
  * Validate one untrusted canvas-state push at the HTTP boundary.

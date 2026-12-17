@@ -1,6 +1,7 @@
-import { memo, useCallback, useId, useRef, useState, type FC } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FC } from 'react'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import {
+  DefaultStylePanel,
   DefaultToolbar,
   Tldraw,
   createShapeId,
@@ -9,6 +10,8 @@ import {
   type TLCreateShapePartial,
   type TLImageAsset,
   type TLImageShape,
+  type TLPageId,
+  type TLShapeId,
 } from 'tldraw'
 import { blobToDataUrl } from '../browser-image-utils.js'
 import { clearAttachmentCache, fetchAttachmentBlob } from '../image-cache.js'
@@ -17,6 +20,7 @@ import { applyBrandTheme, syncTldrawThemeWithHost } from './tl-brand-theme.js'
 import { startCanvasSync, type CanvasSyncStatus } from './canvas-sync.js'
 import { clearTlLandings, getTlLandingGeneration, registerTlLandingConsumer, type TlLandingItem } from './tl-canvas-bridge.js'
 import { GALLERY_IMAGE_MIME, readGalleryImageDrop } from './gallery-image-transfer.js'
+import { CanvasEraseInFront, CanvasEraseTargetContext, notifyCanvasEraseClear, type CanvasEraseTarget } from './canvas-erase.js'
 
 /**
  * Infinite canvas surface for the Studio workbench, backed by tldraw.
@@ -63,6 +67,11 @@ export function deselectStudioTlCanvases(): boolean {
  */
 const StudioToolbar = () => <DefaultToolbar orientation="vertical" />
 
+const StudioStylePanel: FC = () => {
+  const { sessionActive } = useContext(CanvasEraseTargetContext)
+  return sessionActive ? null : <DefaultStylePanel />
+}
+
 function tlAssetIdFor(galleryId: string): TLAssetId {
   return `asset:ig-${galleryId.replace(/[^A-Za-z0-9_-]/g, '_')}` as TLAssetId
 }
@@ -92,11 +101,40 @@ function metaPromptOf(prompt: string | undefined): string | undefined {
   return collapsed.length === 0 ? undefined : collapsed.slice(0, CANVAS_MAX_PROMPT_CHARS)
 }
 
+function shapePageId(shape: { parentId?: unknown; page?: unknown }): string | undefined {
+  if (typeof shape.parentId === 'string' && shape.parentId.startsWith('page:')) return shape.parentId
+  return typeof shape.page === 'string' ? shape.page : undefined
+}
+
+function focusLandedItems(editor: Editor, items: readonly TlLandingItem[]): boolean {
+  const wanted = new Set(items.filter(item => item.focus === true).map(item => item.galleryId))
+  if (wanted.size === 0) return false
+  const currentPage = editor.getCurrentPageId()
+  const matches = new Map<string, { id: TLShapeId; page?: string; current: boolean }>()
+  for (const record of editor.store.allRecords()) {
+    if (record.typeName !== 'shape' || record.type !== 'image') continue
+    const galleryId = (record.meta as { galleryId?: unknown } | undefined)?.galleryId
+    if (typeof galleryId !== 'string' || !wanted.has(galleryId) || matches.has(galleryId)) continue
+    const page = shapePageId(record as { parentId?: unknown; page?: unknown })
+    matches.set(galleryId, { id: record.id, ...(page === undefined ? {} : { page }), current: page === undefined || page === currentPage })
+  }
+  if (matches.size === 0) return false
+  const targets = [...matches.values()]
+  const offPage = targets.find(target => !target.current && target.page !== undefined)
+  if (targets.every(target => !target.current) && offPage?.page !== undefined) editor.setCurrentPage(offPage.page as TLPageId)
+  editor.select(...targets.map(target => target.id))
+  editor.zoomToSelection({ animation: { duration: 240 } })
+  return true
+}
+
 export async function landTlItems(editor: Editor, items: readonly TlLandingItem[], isActive: () => boolean, onUnreadable?: () => void): Promise<boolean> {
   // Explicit saves may request an image that is already in the document.
   const landedIds = landedIdsOf(editor)
   const pending = items.filter(item => !landedIds.has(item.galleryId))
-  if (pending.length === 0) return true
+  if (pending.length === 0) {
+    focusLandedItems(editor, items)
+    return true
+  }
 
   const assets: TLImageAsset[] = []
   const landed: Array<{ galleryId: string; assetId: TLAssetId; w: number; h: number; attachmentId: string; name: string; fromConversation: boolean; prompt?: string; provider?: string; model?: string }> = []
@@ -147,7 +185,10 @@ export async function landTlItems(editor: Editor, items: readonly TlLandingItem[
   // A second surface/tab may have synchronized this image during the fetch.
   const nowLanded = landedIdsOf(editor)
   const ready = landed.filter(item => !nowLanded.has(item.galleryId))
-  if (ready.length === 0) return true
+  if (ready.length === 0) {
+    focusLandedItems(editor, items)
+    return true
+  }
   if (assets.length > 0) editor.createAssets(assets)
 
   // Layout: rows of up to GRID_COLS images. The block prefers the viewport
@@ -218,12 +259,14 @@ export async function landTlItems(editor: Editor, items: readonly TlLandingItem[
   }
   editor.createShapes(shapes)
 
+  const focused = focusLandedItems(editor, items)
   // When the batch landed outside the visible viewport (e.g. below older
   // content), bring it into view: pan if it fits at the current zoom,
-  // otherwise zoom out just enough to frame it.
+  // otherwise zoom out just enough to frame it. A focused batch instead uses
+  // the selection zoom above.
   const visible = originX >= viewport.minX && originY >= viewport.minY
     && originX + blockWidth <= viewport.maxX && originY + blockHeight <= viewport.maxY
-  if (!visible) {
+  if (!focused && !visible) {
     if (blockWidth <= viewport.w && blockHeight <= viewport.h) {
       editor.centerOnPoint({ x: originX + blockWidth / 2, y: originY + blockHeight / 2 }, { animation: { duration: 240 } })
     } else {
@@ -233,15 +276,26 @@ export async function landTlItems(editor: Editor, items: readonly TlLandingItem[
   return true
 }
 
-const TL_COMPONENTS = { Toolbar: StudioToolbar }
+const TL_COMPONENTS = { Toolbar: StudioToolbar, StylePanel: StudioStylePanel, InFrontOfTheCanvas: CanvasEraseInFront }
 
-export const StudioTlCanvas: FC<{ lang?: 'zh' | 'en' }> = memo(function StudioTlCanvas({ lang = 'zh' }) {
+export const StudioTlCanvas: FC<{ lang?: 'zh' | 'en'; licenseKey?: string | undefined; editTarget?: CanvasEraseTarget | undefined }> = memo(function StudioTlCanvas({ lang = 'zh', licenseKey, editTarget }) {
+  // tldraw 5.3.0 reads licenseKey once when LicenseProvider mounts; it has no
+  // runtime update path. StudioView gates mounting until the config read
+  // settles, so capture that one value here: a later config refresh must not
+  // remount the editor and race its ~350ms IndexedDB persistence throttle.
+  const [initialLicenseKey] = useState(licenseKey)
   // Separate camera/selection state for editors sharing the document.
   const sessionId = useId()
   const [syncStatus, setSyncStatus] = useState<CanvasSyncStatus>({ phase: 'idle', count: 0 })
   const [landingError, setLandingError] = useState(false)
+  const [eraseSessionActive, setEraseSessionActive] = useState(false)
   const retrySync = useRef<() => void>(() => {})
   const editorRef = useRef<Editor | null>(null)
+  const editTargetRef = useRef<CanvasEraseTarget | undefined>(editTarget)
+  useEffect(() => {
+    editTargetRef.current = editTarget
+  }, [editTarget])
+  const eraseContextValue = useMemo(() => ({ lang, editTarget, editTargetRef, sessionActive: eraseSessionActive, setSessionActive: setEraseSessionActive }), [lang, editTarget, eraseSessionActive])
   const onMount = useCallback((editor: Editor) => {
           let active = true
           editorRef.current = editor
@@ -273,6 +327,7 @@ export const StudioTlCanvas: FC<{ lang?: 'zh' | 'en' }> = memo(function StudioTl
           retrySync.current = () => stopSync.retry()
           const clear = (): void => {
             setLandingError(false)
+            notifyCanvasEraseClear(editor)
             // Stop outstanding screenshots as well as the old host selection.
             stopSync()
             editor.complete()
@@ -318,6 +373,10 @@ export const StudioTlCanvas: FC<{ lang?: 'zh' | 'en' }> = memo(function StudioTl
       event.stopPropagation()
       event.dataTransfer.dropEffect = 'copy'
     }} onDropCapture={event => {
+      // tldraw and the gallery drop below stop propagation, so the host's
+      // document-level drop listener never sees the drag end and keeps its
+      // full-page drop overlay (#202). The host also resets on window dragend.
+      if (event.dataTransfer.types.includes('Files')) window.dispatchEvent(new DragEvent('dragend'))
       const item = readGalleryImageDrop(event.dataTransfer)
       const editor = editorRef.current
       if (!item || !editor) return
@@ -331,12 +390,16 @@ export const StudioTlCanvas: FC<{ lang?: 'zh' | 'en' }> = memo(function StudioTl
           console.warn('[dsh-image-gen] history image drop failed:', error)
         })
     }}>
-      <Tldraw
-        persistenceKey="dsh-image-gen-workbench-v1"
-        sessionId={sessionId}
-        components={TL_COMPONENTS}
-        onMount={onMount}
-      />
+      <CanvasEraseTargetContext.Provider value={eraseContextValue}>
+        <Tldraw
+          key={initialLicenseKey ?? ''}
+          persistenceKey="dsh-image-gen-workbench-v1"
+          sessionId={sessionId}
+          components={TL_COMPONENTS}
+          onMount={onMount}
+          {...(initialLicenseKey === undefined || initialLicenseKey.length === 0 ? {} : { licenseKey: initialLicenseKey })}
+        />
+      </CanvasEraseTargetContext.Provider>
       {(landingError || syncStatus.phase !== 'idle') && (
         <div className="dsh-ig-canvas-sync-status" data-phase={landingError ? 'error' : syncStatus.phase} role="status" aria-live="polite">
           <span>{landingError

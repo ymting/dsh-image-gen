@@ -1,4 +1,3 @@
-/** Same-origin connection probe the settings card runs per provider. */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { type Config, type ImageProvider } from './config.js';
 import type { SubscriptionManager } from './subscription.js';

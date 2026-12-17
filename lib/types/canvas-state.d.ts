@@ -72,6 +72,8 @@ export declare class CanvasMirror {
     latestSelectionImage(): CanvasSelectionImage | undefined;
     /** Whether any canvas instance is currently connected. */
     connected(): boolean;
+    /** Whether this browser instance currently has a connected entry. */
+    has(clientInstance: string): boolean;
     /**
      * Compact one-screen digest of the canvas for the system prompt and tools.
      * Evaluated per call so the "updated N ago" line stays current between pushes.

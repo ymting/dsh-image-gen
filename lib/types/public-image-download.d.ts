@@ -6,6 +6,7 @@ interface DownloadOptions {
     signal?: AbortSignal;
     authorization?: string;
     acceptSvg?: boolean;
+    headers?: Record<string, string>;
 }
 interface DownloadDeps {
     lookup?: (host: string, options: {

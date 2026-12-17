@@ -3,6 +3,7 @@ import type { ImageAttachmentRef, ImageMediaType, StoredImageAttachment } from '
 import type { Context } from '@deepseek-ai/cordis'
 import {
   ASPECT_RATIOS,
+  hostOf,
   IMAGE_SIZES,
   resolveProvider,
   withOpenAICompatChannel,
@@ -11,6 +12,7 @@ import {
   type Config,
   type ImageSize,
 } from './config.js'
+import { providerTransport } from './provider-transport.js'
 import { editDashScopeImage, generateDashScopeImage } from './dashscope.js'
 import { requireApiKey, resolveApiKey } from './credentials.js'
 import { editGoogleImage, generateGoogleImage } from './google.js'
@@ -39,12 +41,14 @@ import {
   type SubscriptionProvider,
 } from './shared.js'
 
-import { CLOUD_CAPABILITIES, cloudCapability, RATIO_LABELS, SUBSCRIPTION_CAPABILITIES } from './capabilities.js'
+import { CLOUD_CAPABILITIES, cloudCapability, SUBSCRIPTION_CAPABILITIES } from './capabilities.js'
+import { ratioLabel } from './ratio-labels.js'
+import { readGifInfo } from './gif-info.js'
 import { compatGenerationExtraBody, compatQualityOptions, compatRequestQuality, gifRequestFields, officialQualityOptions, officialSizeTable, validateGifFrameSize, validateOfficialSize, PROVIDER_DEFAULT_QUALITY } from './openai-output.js'
-import { keepGifOriginal } from './vault-registry.js'
+import { keepGeneratedOriginal } from './vault-registry.js'
 import { vaultConfigOf } from './vault-store.js'
 import { refreshProfileModels, widenProfileModels, withCachedChannelModels } from './channel-model-discovery.js'
-import { compatEditExtraBody, selectedWatermark, watermarkProfile } from './watermark.js'
+import { compatEditExtraBody, compatEditFormat, selectedWatermark, watermarkProfile } from './watermark.js'
 
 const LEGACY_OPENAI_TABLE: Record<string, Record<string, string>> = {
   '1:1': { '1K': '1024x1024' },
@@ -180,7 +184,7 @@ function configuredCompatSize(config: Config, input: Pick<StudioGenerateRequest,
 /** Workbench profile derived from the configured relay table. */
 function openAICompatStudioProfile(config: Config, model: string, configured: boolean): StudioProviderProfile {
   const groups = openAICompatTable(config)
-  const ratioOptions = groups.map(group => ({ value: group.ratio, label: RATIO_LABELS[group.ratio] ?? group.ratio }))
+  const ratioOptions = groups.map(group => ({ value: group.ratio, label: ratioLabel(group.ratio, 'zh') }))
   const tierMap = new Map<string, StudioOption>()
   for (const group of groups) for (const entry of group.tiers) tierMap.set(entry.tier, { value: entry.tier, label: entry.tier })
   const qualityOptions = [...tierMap.values()].sort((a, b) => (tierRank(a.value) || 0) - (tierRank(b.value) || 0))
@@ -254,11 +258,13 @@ export async function describeStudio(
     ? profiles.find(profile => profile.provider === activeProvider && profile.channel === resolveOpenAICompatChannel(config).id)?.channel
       ?? profiles.find(profile => profile.provider === activeProvider)?.channel
     : undefined
+  const tldrawLicenseKey = config.tldrawLicenseKey?.trim() ?? ''
   return {
     providers: profiles,
     activeProvider,
     ...(activeChannel === undefined ? {} : { activeChannel }),
     ...(modelDiscoveryPending ? { modelDiscoveryPending } : {}),
+    ...(tldrawLicenseKey.length === 0 ? {} : { tldrawLicenseKey }),
   }
 }
 
@@ -292,6 +298,11 @@ const SUBSCRIPTION_DISPLAY_LABELS: Record<SubscriptionProvider, string> = {
   'google-sub': 'Google 订阅',
 }
 
+/** A channel on ModelScope's async task flow (#140) polls for minutes, so it gets the long timeout like a GIF. */
+export function channelPollsTask(config: Config, input: Pick<StudioGenerateRequest, 'provider' | 'channel'>): boolean {
+  return input.provider === 'openai-compat' && compatEditFormat(withOpenAICompatChannel(config, input.channel)) === 'modelscopeAsync'
+}
+
 /** A generation on an OpenAI-compatible channel whose extras select GIF is a GIF request even when it carries no `output`. */
 export function channelSelectsGif(config: Config, input: Pick<StudioGenerateRequest, 'provider' | 'mode' | 'channel'>): boolean {
   return input.provider === 'openai-compat' && input.mode === 'generate'
@@ -323,6 +334,7 @@ export async function generateFromStudio(
   const channelGif = channelSelectsGif(config, input)
   assertAllowed(profile, { ...input, model }, input.output?.format === 'gif' || channelGif)
   const active = resolveProvider(withProviderOverrides(requestConfig, input.provider, model))
+  const transport = providerTransport(requestConfig.providerProxies, active.provider)
   if (active.provider === 'comfyui') throw new Error('ComfyUI 暂未接入工作台')
   if (isSubscriptionProvider(active.provider)) throw new Error('订阅生图应通过订阅渠道执行')
   // ComfyUI is rejected above; subscription channels were routed earlier; narrow for the closures below.
@@ -342,13 +354,14 @@ export async function generateFromStudio(
   const generateSingle = async (index: number): Promise<StudioGeneratedItem> => {
     let generated: { data: Uint8Array; mediaType: ImageMediaType }
     let output: string
+    let requestedMediaType: ImageMediaType | undefined
 
     if (wired.provider === 'google') {
       const aspectRatio = input.ratio as AspectRatio
       const imageSize = input.quality as ImageSize
       generated = input.mode === 'edit'
-        ? await editGoogleImage({ apiKey: credential, endpoint: wired.endpoint, native: wired.native, model: wired.model, prompt: input.prompt, sourceImages, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal })
-        : await generateGoogleImage({ apiKey: credential, endpoint: wired.endpoint, native: wired.native, model: wired.model, prompt: input.prompt, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal })
+        ? await editGoogleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: wired.endpoint, native: wired.native, model: wired.model, prompt: input.prompt, sourceImages, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal })
+        : await generateGoogleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: wired.endpoint, native: wired.native, model: wired.model, prompt: input.prompt, aspectRatio, imageSize, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal })
       output = `${aspectRatio}, ${imageSize}`
     } else if (wired.provider === 'openai' || wired.provider === 'openai-compat' || wired.provider === 'xai' || wired.provider === 'zhipu') {
       // openai-compat keeps its configured relay table; the others resolve via
@@ -391,25 +404,31 @@ export async function generateFromStudio(
       // (and billed) it, so a channel that defaults to SVG is refused up front.
       if (extraBody?.output_format === 'svg') throw new Error('该渠道默认输出 SVG；工作台仅支持位图，请更换渠道或调整渠道输出格式')
       generated = rasterOnly(input.mode === 'edit'
-        ? await editOpenAICompatibleImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, sourceImages, ...(size === undefined ? {} : { size }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(quality === undefined ? {} : { quality }), ...(extraBody === undefined ? {} : { extraBody }), ...(p === 'openai-compat' ? { editFormat: wired.editFormat, editExtra: wired.editExtra, editSizeMode: requestConfig.openaiCompatEditSizeMode ?? 'auto' } : p === 'xai' ? { editFormat: 'xaiJson' as const } : {}) })
-        : await generateOpenAICompatibleImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, provider: p, apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, ...(size === undefined ? {} : { size }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(quality === undefined ? {} : { quality }), ...(extraBody === undefined ? {} : { extraBody }), preferUrl: p === 'openai-compat' && requestConfig.openaiCompatPreferUrl === true }))
+        ? await editOpenAICompatibleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, sourceImages, ...(size === undefined ? {} : { size }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(quality === undefined ? {} : { quality }), ...(extraBody === undefined ? {} : { extraBody }), ...(p === 'openai-compat' ? { editFormat: wired.editFormat, editExtra: wired.editExtra, editSizeMode: requestConfig.openaiCompatEditSizeMode ?? 'auto' } : p === 'xai' ? { editFormat: 'xaiJson' as const } : {}) })
+        : await generateOpenAICompatibleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, provider: p, apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, ...(size === undefined ? {} : { size }), maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(quality === undefined ? {} : { quality }), ...(extraBody === undefined ? {} : { extraBody }), preferUrl: p === 'openai-compat' && requestConfig.openaiCompatPreferUrl === true, // The ModelScope async format also switches generation to the task flow (#140).
+          ...(p === 'openai-compat' && wired.editFormat === 'modelscopeAsync' ? { asyncImages: true } : {}) }))
       output = size ?? `${input.ratio}, ${input.quality}`
     } else if (wired.provider === 'seedream') {
       const size = cloudCapability('seedream', wired.model).sizeFor?.(input.ratio, input.quality) ?? input.quality
       const arkOptions = { ...wired.arkOptions, watermark: selectedWatermark(input.watermark, wired.arkOptions.watermark)! }
+      requestedMediaType = arkOptions.outputFormat === 'png' ? 'image/png' : undefined
       generated = rasterOnly(input.mode === 'edit'
-        ? await editSeedreamImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, arkOptions })
-        : await generateOpenAICompatibleImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, provider: 'seedream', apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, arkOptions }))
+        ? await editSeedreamImage({
+          transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, baseURL: wired.baseURL,
+          model: wired.model, prompt: input.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, arkOptions,
+          onTransparentBackgroundDropped: () => { ctx.logger.warn('dsh-image-gen: Seedream rejected the transparent background for these reference images; retrying with an opaque background') },
+        })
+        : await generateOpenAICompatibleImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, provider: 'seedream', apiKey: credential, baseURL: wired.baseURL, model: wired.model, prompt: input.prompt, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, arkOptions }))
       output = size
     } else if (wired.provider === 'dashscope') {
       if (input.mode === 'edit' && sourceImages.length > 3) {
         throw new Error('DashScope (通义万相) 图生图目前最多支持 3 张参考图，请精简后重试')
       }
-      const size = CLOUD_CAPABILITIES.dashscope.sizeFor?.(input.ratio, input.quality) ?? '1024x1024'
+      const size = cloudCapability('dashscope', wired.model).sizeFor?.(input.ratio, input.quality) ?? '1024x1024'
       const watermark = selectedWatermark(input.watermark)
       generated = input.mode === 'edit'
-        ? await editDashScopeImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: wired.endpoint, model: wired.model, prompt: input.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(watermark === undefined ? {} : { watermark }) })
-        : await generateDashScopeImage({ strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: wired.endpoint, model: wired.model, prompt: input.prompt, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(watermark === undefined ? {} : { watermark }) })
+        ? await editDashScopeImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: wired.endpoint, model: wired.model, prompt: input.prompt, sourceImages, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(watermark === undefined ? {} : { watermark }) })
+        : await generateDashScopeImage({ transport, strictImageDownloads: requestConfig.strictImageDownloads === true, apiKey: credential, endpoint: wired.endpoint, model: wired.model, prompt: input.prompt, size, maxBytes: ctx.attachments.imageLimits.maxImageBytes, signal, ...(watermark === undefined ? {} : { watermark }) })
       output = size
     } else {
       throw new Error('当前渠道未接入 API 工作台')
@@ -423,13 +442,14 @@ export async function generateFromStudio(
       mediaType: generated.mediaType,
       name: count > 1 ? `studio-image-${index + 1}` : 'studio-image',
     })
-    // The attachment is the host's normalized copy; an animated result keeps
-    // its raw bytes so the conversation card can play it (same rule as the chat tools).
-    const original = await keepGifOriginal(vaultConfigOf(requestConfig), generated, attachment, message => { ctx.logger.warn(message) })
+    // The attachment is the host's normalized copy; animation and an explicit
+    // still format keep their raw bytes (same rule as the chat tools).
+    const original = await keepGeneratedOriginal(vaultConfigOf(requestConfig), generated, attachment, requestedMediaType, message => { ctx.logger.warn(message) })
     // Studio generation is temporary on canvas; workspace file persistence occurs when user collects to gallery.
     return {
       attachment,
       output,
+      ...((input.output?.format === 'gif' || channelGif) && (readGifInfo(generated.data)?.frames ?? 0) < 2 ? { gifReturnedStill: true } : {}),
       ...(original === undefined ? {} : { original }),
     }
   }
@@ -439,6 +459,7 @@ export async function generateFromStudio(
     return {
       attachment: single.attachment,
       output: single.output,
+      ...(single.gifReturnedStill ? { gifReturnedStill: true } : {}),
       provider: input.provider,
       ...(channel === undefined ? {} : { channel: channel.id }),
       model,
@@ -643,11 +664,17 @@ export function studioProfile(config: Config, provider: CloudImageProvider, conf
   const channel = provider === 'openai-compat' && channelId !== undefined ? resolveOpenAICompatChannel(config, channelId) : undefined
   const scoped = channel === undefined ? config : withOpenAICompatChannel(config, channel.id)
   const result = cloudStudioProfile(scoped, provider, configured)
+  const gifEditFormat = provider === 'openai-compat' && hostOf(scoped.openaiCompatBaseURL ?? '') !== 'api.openai.com'
+    ? compatEditFormat(scoped) : undefined
   const editModel = provider === 'openai-compat' ? scoped.openaiCompatEditModel?.trim() : undefined
   return {
     ...result,
     ...(channel === undefined ? {} : { channel: channel.id, label: channel.label }),
     ...(editModel ? { editModel } : {}),
+    ...(gifEditFormat !== undefined && gifEditFormat !== 'modelscopeAsync' ? {
+      supportsGif: scoped.openaiCompatSupportsGif === true || scoped.openaiCompatExtraBody?.output_format === 'gif',
+      supportsGifEditing: scoped.openaiCompatSupportsGif === true && gifEditFormat === 'multipart',
+    } : {}),
     ...watermarkProfile(scoped, provider, result.model),
   }
 }
@@ -669,7 +696,10 @@ function cloudStudioProfile(config: Config, provider: CloudImageProvider, config
     return profile(provider, model, configured, cap.ratioOptions, cap.qualityOptions, cap.defaultRatio, cap.defaultQuality)
   }
   if (provider === 'openai-compat') {
-    return compatibleStudioProfile(config, model, configured)
+    // An empty model is valid at request time (the relay falls back to its
+    // server-side default), but the workbench still shows a row with no model
+    // picked as not fully configured because it has no model to offer.
+    return compatibleStudioProfile(config, model, configured && model.length > 0)
   }
   if (provider === 'openai') {
     const table = officialSizeTable(config, model)
@@ -740,7 +770,7 @@ const CLOUD_DISPLAY_LABELS: Record<CloudImageProvider, string> = {
 }
 
 function option(value: string): StudioOption {
-  return { value, label: RATIO_LABELS[value] ?? value }
+  return { value, label: ratioLabel(value, 'zh') }
 }
 
 /**
@@ -763,7 +793,9 @@ function assertAllowed(profile: StudioProviderProfile, input: StudioGenerateRequ
   // channel (a relay with a size table lists only pixel tiers, never the legacy
   // `standard`). OpenAI's quality is not a tier but a field sent as is, so a
   // GIF request still has it checked.
-  const selectedQuality = input.provider === 'openai' ? input.generationQuality ?? input.quality : input.resolution ?? input.quality
+  // `standard` is the pre-tier DashScope workbench value; it is the 1K size.
+  const quality = input.provider === 'dashscope' && input.quality === 'standard' ? '1K' : input.quality
+  const selectedQuality = input.provider === 'openai' ? input.generationQuality ?? input.quality : input.resolution ?? quality
   if (!gif) {
     if (!profile.ratioOptions.some(option => option.value === input.ratio)) throw new Error('该 Provider 不支持所选比例')
     if (!profile.qualityOptions.some(option => option.value === selectedQuality)) throw new Error('该 Provider 不支持所选清晰度')

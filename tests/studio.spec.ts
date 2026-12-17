@@ -11,7 +11,7 @@ import { DEFAULT_GOOGLE_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_SEEDREAM_MODEL, DEF
 import { channelSelectsGif, generateFromStudio, runPool, studioProfile, describeStudio, openAIRequestSize, withGenerationModel } from '../src/studio.js'
 import { parseStudioGenerateRequest, serveStudio } from '../src/studio-route.js'
 import { SUBSCRIPTION_PROVIDERS, DEFAULT_SUBSCRIPTION_MODELS, SUBSCRIPTION_TIMEOUT_MS, STUDIO_PROVIDERS, CLOUD_IMAGE_PROVIDERS, studioModelOptionsForMode, type StudioProvider, type SubscriptionProvider } from '../src/shared.js'
-import { SUBSCRIPTION_CAPABILITIES } from '../src/capabilities.js'
+import { CLOUD_CAPABILITIES, SUBSCRIPTION_CAPABILITIES, cloudCapability } from '../src/capabilities.js'
 import type { SubscriptionManager, SubscriptionVendor } from '../src/subscription/manager.js'
 import {
   fetchAttachmentBlob,
@@ -87,7 +87,7 @@ describe('multi-model comparison planning', () => {
     expect(comparisonOptionUnion(unionProfiles, 'ratioOptions').map(option => option.value)).toEqual([
       'auto', '1:1', '3:2', '2:3', '4:3', '3:4', '4:5', '5:4', '16:9', '9:16', '21:9',
     ])
-    // dashscope is signed out above, so its `standard` tier stays out of the union.
+    // dashscope is signed out above, so its 512/1K/2K tiers stay out of the union.
     expect(comparisonOptionUnion(unionProfiles, 'qualityOptions').map(option => option.value)).toEqual([
       'auto', '1K', '1.5K', '2K', '4K', 'low', 'medium', 'high', 'xhigh', 'max',
     ])
@@ -113,13 +113,16 @@ describe('image workbench provider capabilities', () => {
     // a guaranteed upstream error.
     expect(seedream.ratioOptions.map(o => o.value)).toEqual(['auto', '1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3', '21:9'])
     expect(seedream.qualityOptions.map(o => o.value)).toEqual(['1K', '1.5K', '2K'])
+    expect(studioProfile({ seedreamModel: 'doubao-seedream-5-5-261028' }, 'seedream', true).qualityOptions.map(o => o.value)).toEqual(['1K', '1.5K', '2K'])
+    expect(studioProfile({ seedreamModel: 'doubao-seedream-5-5-261028-lite' }, 'seedream', true).qualityOptions.map(o => o.value)).toEqual(['2K', '3K', '4K'])
     expect(studioProfile({ seedreamModel: 'doubao-seedream-4-0-250828' }, 'seedream', true).qualityOptions.map(o => o.value)).toEqual(['2K', '3K', '4K'])
     // A saved retired model, the former default among them, runs on its replacement.
     expect(studioProfile({ seedreamModel: 'doubao-seedream-5-0-260128' }, 'seedream', true).model).toBe(DEFAULT_SEEDREAM_MODEL)
 
     const dashscope = studioProfile({}, 'dashscope', true)
-    expect(dashscope).toMatchObject({ model: DEFAULT_DASHSCOPE_MODEL, defaultRatio: '1:1', defaultQuality: 'standard', configured: true })
+    expect(dashscope).toMatchObject({ model: DEFAULT_DASHSCOPE_MODEL, defaultRatio: '1:1', defaultQuality: '1K', configured: true })
     expect(dashscope.ratioOptions.map(o => o.value)).toEqual(['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'])
+    expect(dashscope.qualityOptions.map(o => o.value)).toEqual(['512', '1K', '2K'])
 
     // xAI takes aspect_ratio+resolution, not size — the profile must not offer
     // pixel tiers it cannot express.
@@ -132,6 +135,54 @@ describe('image workbench provider capabilities', () => {
     expect(zhipu).toMatchObject({ model: DEFAULT_ZHIPU_MODEL, defaultRatio: '1:1', defaultQuality: 'hd', configured: true })
     expect(zhipu.ratioOptions.map(o => o.value)).toEqual(['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16'])
     expect(zhipu.qualityOptions.map(o => o.value)).toEqual(['hd'])
+  })
+
+  it('selects the Wan 2.7 DashScope capability without the sub-minimum 512 tier', () => {
+    const wan = cloudCapability('dashscope', 'wan2.7-image')
+    expect(wan.qualityOptions.map(option => option.value)).toEqual(['1K', '2K'])
+    expect(wan.defaultQuality).toBe('1K')
+    expect(wan.sizeFor?.('16:9', '512')).toBe('1664x928')
+    expect(wan.sizeFor?.('16:9', 'standard')).toBe('1664x928')
+    expect(wan.sizeFor?.('16:9', 'unknown')).toBe('1664x928')
+    expect(cloudCapability('dashscope', 'wan2.7-image-pro').qualityOptions.map(option => option.value)).toEqual(['1K', '2K'])
+    expect(cloudCapability('dashscope', 'qwen-image-3.0')).toBe(CLOUD_CAPABILITIES.dashscope)
+  })
+
+  it('sends DashScope 1:1 sizes from 512 through 2048 and keeps the historical mid size', async () => {
+    const cap = CLOUD_CAPABILITIES.dashscope
+    const minArea = 512 * 512
+    const maxArea = 2048 * 2048
+    for (const ratio of cap.ratioOptions.map(option => option.value)) {
+      for (const quality of ['512', '1K', '2K', 'standard']) {
+        const size = cap.sizeFor?.(ratio, quality)
+        expect(size, `${ratio} ${quality}`).toMatch(/^\d+x\d+$/)
+        const [width, height] = size!.split('x').map(Number)
+        expect(width! * height!, size).toBeGreaterThanOrEqual(minArea)
+        expect(width! * height!, size).toBeLessThanOrEqual(maxArea)
+        expect(Math.max(width!, height!), size).toBeLessThanOrEqual(2048)
+      }
+    }
+    expect(cap.sizeFor?.('1:1', '512')).toBe('512x512')
+    expect(cap.sizeFor?.('1:1', '1K')).toBe('1024x1024')
+    expect(cap.sizeFor?.('1:1', 'standard')).toBe('1024x1024')
+    expect(cap.sizeFor?.('1:1', '2K')).toBe('2048x2048')
+
+    const ctx = studioCtx()
+    ctx.credentials.resolve.mockResolvedValue({ value: 'dash-key' })
+    const fetch = vi.fn(async (url: unknown) => {
+      if (String(url) === 'https://result.example/image.png') return new Response(Buffer.from(TINY_PNG, 'base64'), { headers: { 'content-type': 'image/png' } })
+      return new Response(JSON.stringify({ output: { choices: [{ message: { content: [{ image: 'https://result.example/image.png' }] } }] } }), { headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const signal = new AbortController().signal
+    const base = { mode: 'generate' as const, provider: 'dashscope' as const, model: DEFAULT_DASHSCOPE_MODEL, prompt: 'square', ratio: '1:1' }
+    for (const [quality, size] of [['2K', '2048*2048'], ['512', '512*512'], ['standard', '1024*1024'], ['1K', '1024*1024']] as const) {
+      fetch.mockClear()
+      const result = await generateFromStudio(ctx, { saveToWorkspace: false }, { ...base, quality }, signal)
+      expect(result.output).toBe(size.replace('*', 'x'))
+      const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))
+      expect(body.parameters.size).toBe(size)
+    }
   })
 
   it('does not expose ComfyUI through the first workbench release', () => {
@@ -291,6 +342,18 @@ describe('subscription workbench profiles', () => {
     })
     const config = await describeStudio(studioCtx(), { provider: 'chatgpt-sub' }, manager)
     expect(config.activeProvider).toBe('chatgpt-sub')
+  })
+})
+
+describe('workbench configuration projection', () => {
+  it('exposes a trimmed tldraw license key to the browser workbench', async () => {
+    const config = await describeStudio(studioCtx(), { tldrawLicenseKey: '  tldraw-abc123  ' })
+    expect(config.tldrawLicenseKey).toBe('tldraw-abc123')
+  })
+
+  it('omits the tldraw license key when unset or blank', async () => {
+    expect(await describeStudio(studioCtx(), {})).not.toHaveProperty('tldrawLicenseKey')
+    expect(await describeStudio(studioCtx(), { tldrawLicenseKey: '   ' })).not.toHaveProperty('tldrawLicenseKey')
   })
 })
 
@@ -580,7 +643,13 @@ describe('conversation and gallery image regeneration', () => {
     }, 'another version')).toMatchObject({ ratio: '3:2', quality: 'auto' })
     expect(conversationRegenerateRequest({
       provider: 'dashscope', model: DEFAULT_DASHSCOPE_MODEL, output: '928*1664',
-    }, 'another version')).toMatchObject({ ratio: '9:16', quality: 'standard' })
+    }, 'another version')).toMatchObject({ ratio: '9:16', quality: '1K' })
+    expect(conversationRegenerateRequest({
+      provider: 'dashscope', model: DEFAULT_DASHSCOPE_MODEL, output: '2048x2048',
+    }, 'another version')).toMatchObject({ ratio: '1:1', quality: '2K' })
+    expect(conversationRegenerateRequest({
+      provider: 'dashscope', model: DEFAULT_DASHSCOPE_MODEL, output: '1664x928',
+    }, 'another version')).toMatchObject({ ratio: '16:9', quality: '1K' })
     expect(conversationRegenerateRequest({
       provider: 'openai-compat', channel: 'relay-b', model: 'relay-image', output: '1024x1024',
     }, 'another version')).toMatchObject({ provider: 'openai-compat', channel: 'relay-b' })
@@ -1669,6 +1738,23 @@ describe('workbench GIF output and originals', () => {
   }
   const bodyOf = (fetch: ReturnType<typeof vi.fn>, index = 0) => JSON.parse(String((fetch.mock.calls[index] as [unknown, RequestInit] | undefined)?.[1]?.body))
 
+  it('advertises GIF controls only for the relevant relay and operation', () => {
+    const config = { ...relay, openaiCompatSupportsGif: true }
+    expect(studioProfile(config, 'openai-compat', true)).toMatchObject({ supportsGif: true, supportsGifEditing: true })
+    expect(studioProfile({ ...relay, openaiCompatExtraBody: { output_format: 'gif' } }, 'openai-compat', true)).toMatchObject({ supportsGif: true, supportsGifEditing: false })
+    expect(studioProfile(relay, 'openai-compat', true).supportsGif).toBeFalsy()
+    expect(studioProfile({ ...config, openaiCompatBaseURL: 'https://api.openai.com/v1' }, 'openai-compat', true).supportsGif).toBeFalsy()
+    expect(studioProfile(config, 'openai', true).supportsGif).toBeFalsy()
+    expect(studioProfile({ ...config, openaiCompatEditFormat: 'modelscopeAsync' }, 'openai-compat', true).supportsGif).toBeFalsy()
+  })
+
+  it('keeps a still image returned by a GIF relay and flags it for the workbench', async () => {
+    const { ctx } = setup()
+    const result = await generateFromStudio(ctx, relay, { ...request, output: gif }, signal)
+    expect(result.gifReturnedStill).toBe(true)
+    expect(result.attachment).toBeDefined()
+  })
+
   it('parses the GIF output shape and rejects other formats or non-numeric frame parameters', () => {
     expect(parseStudioGenerateRequest({ ...request, output: gif })).toMatchObject({ output: gif })
     expect(parseStudioGenerateRequest({ ...request, output: { format: 'gif' } })).toMatchObject({ output: { format: 'gif' } })
@@ -1775,6 +1861,35 @@ describe('workbench GIF output and originals', () => {
     const off = await generateFromStudio(ctx, { ...relay, vaultDir: dir, vaultEnabled: false }, { ...request, output: { format: 'gif' } }, signal)
     expect(off).not.toHaveProperty('original')
     expect(off.items?.[0]).not.toHaveProperty('original')
+  })
+
+  it('keeps a requested Seedream PNG original when the host attachment normalizes it', async () => {
+    const { ctx } = setup()
+    ctx.attachments.saveImage.mockResolvedValue({ attachmentId: 'att-normalized', mediaType: 'image/jpeg', bytes: 100 })
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-studio-vault-'))
+    dirs.push(dir)
+    const result = await generateFromStudio(ctx, {
+      saveToWorkspace: false,
+      seedreamBaseURL: 'https://ark.example/v1', seedreamModel: 'doubao-seedream-5-0-pro-260628', seedreamOutputFormat: 'png', vaultDir: dir,
+    }, { mode: 'generate', provider: 'seedream', model: 'doubao-seedream-5-0-pro-260628', prompt: 'lossless', ratio: '1:1', quality: '2K' }, signal)
+    expect(result.original).toMatchObject({ bytes: 8, mediaType: 'image/png' })
+    expect(result.items?.[0]?.original).toEqual(result.original)
+  })
+
+  it('logs a Seedream transparent-background fallback in the workbench without adding UI copy', async () => {
+    const { ctx, fetch } = setup()
+    fetch.mockReset()
+      .mockResolvedValueOnce(new Response('transparent background requires a PNG input with transparent pixels', { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: TINY_PNG }] }), { headers: { 'content-type': 'application/json' } }))
+    await generateFromStudio(ctx, {
+      saveToWorkspace: false,
+      seedreamBaseURL: 'https://ark.example/v1', seedreamModel: 'doubao-seedream-5-0-pro-260628', seedreamBackground: 'transparent',
+    }, {
+      mode: 'edit', provider: 'seedream', model: 'doubao-seedream-5-0-pro-260628', prompt: 'cut it out', ratio: '1:1', quality: '2K',
+      reference: { mediaType: 'image/png', data: TINY_PNG },
+    }, signal)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(ctx.logger.warn).toHaveBeenCalledWith('dsh-image-gen: Seedream rejected the transparent background for these reference images; retrying with an opaque background')
   })
 
   it('takes exactly one reference for a GIF edit and leaves still edits their five', () => {

@@ -18,6 +18,7 @@ export declare class ZipStreamWriter {
     private readonly options;
     private readonly central;
     private readonly names;
+    private readonly nameCounts;
     private offset;
     private entries;
     private closed;
@@ -39,5 +40,5 @@ export declare class ZipStreamWriter {
     private write;
     private uniqueName;
 }
-/** Keep download names portable: no paths, no control characters, bounded length. */
+/** Keep download names portable: no path separators or system-reserved characters, bounded length. */
 export declare function sanitizeName(raw: string): string;

@@ -1,7 +1,7 @@
 /** Visible-watermark contracts, resolved separately for generation and editing. */
 import type { Config } from './config.js';
 import type { CompatEditFormat } from './openai-compatible.js';
-import type { StudioOption, StudioProvider, StudioWatermark, StudioWatermarkCapability } from './shared.js';
+import { type StudioOption, type StudioProvider, type StudioWatermark, type StudioWatermarkCapability } from './shared.js';
 type Mode = 'generate' | 'edit';
 type WatermarkField = 'watermark' | 'watermark_enabled' | 'parameters.watermark';
 export declare const WATERMARK_OPTIONS: StudioOption[];

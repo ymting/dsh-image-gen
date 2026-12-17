@@ -39,9 +39,10 @@ function execWithUserImages(...ids: string[]): never {
   } as never
 }
 
-function harnessContext(options: { webServer?: boolean } = {}): { ctx: Context; tools: ToolDefinition[]; installSection: ReturnType<typeof vi.fn> } {
+function harnessContext(options: { webServer?: boolean; agents?: unknown } = {}): { ctx: Context; tools: ToolDefinition[]; installSection: ReturnType<typeof vi.fn>; toolResultListeners: Array<(exec: never, result: { isError?: boolean }) => void> } {
   const tools: ToolDefinition[] = []
   const installSection = vi.fn()
+  const toolResultListeners: Array<(exec: never, result: { isError?: boolean }) => void> = []
   const hasWebServer = options.webServer ?? true
   const ctx = {
     tools: { register: (tool: ToolDefinition) => { tools.push(tool) } },
@@ -64,8 +65,13 @@ function harnessContext(options: { webServer?: boolean } = {}): { ctx: Context; 
       saveImage: vi.fn(async () => attachment('sha256:saved-image')),
     },
     logger: { warn: vi.fn() },
+    get: (name: string) => name === 'agents' ? options.agents : undefined,
+    on: (name: string, listener: (exec: never, result: { isError?: boolean }) => void) => {
+      if (name === 'tools/result') toolResultListeners.push(listener)
+      return () => {}
+    },
   } as unknown as Context
-  return { ctx, tools, installSection }
+  return { ctx, tools, installSection, toolResultListeners }
 }
 
 function toolByName(tools: ToolDefinition[], name: string): ToolDefinition {
@@ -93,6 +99,75 @@ describe('image tool registration', () => {
     expect(JSON.parse(String(calls[3]![1].body)).contents[0].parts[0].inlineData).toBeDefined()
   })
 
+  it('registers a saved generated image as a turn deliverable through tools/result', async () => {
+    const agents = { turnBoundaryOf: vi.fn(() => ({ openTurnStartSeq: 1, lastTurn: 3 })) }
+    const { ctx, tools, toolResultListeners } = harnessContext({ agents })
+    const fetchMock = vi.fn(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: 'iVBORw0KGgo=', mimeType: 'image/png' } }] } }] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const workspace = await mkdtemp(join(tmpdir(), 'dsh-deliverable-'))
+    try {
+      apply(ctx, { provider: 'google', googleNative: true, saveToWorkspace: true })
+      const append = vi.fn()
+      const session = { header: { cwd: workspace }, append }
+      const exec = { callId: 'call-deliverable', signal: new AbortController().signal, agent: { session } } as never
+      const value = await toolByName(tools, 'generate_image').execute({ prompt: 'deliver this image' }, exec) as { savedTo?: string }
+      expect(typeof value.savedTo).toBe('string')
+      expect(toolResultListeners).toHaveLength(1)
+      toolResultListeners[0]!(exec, {})
+      expect(append).toHaveBeenCalledWith('deliverables/presented', {
+        turn: 3,
+        callId: 'call-deliverable',
+        files: [{ path: value.savedTo, description: 'deliver this image' }],
+      })
+      await stat(String(value.savedTo))
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    { args: { aspect_ratio: '3:4' }, expected: '864*1152' },
+    { args: { size: '1024x1536', aspect_ratio: '3:4' }, expected: '1024*1536' },
+    { args: {}, expected: '1024*1024' },
+  ])('sends DashScope size $expected through single, batch and edit tools', async ({ args, expected }) => {
+    const { ctx, tools } = harnessContext()
+    const image = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    const endpoint = 'https://dashscope.example/api/v1/services/aigc/multimodal-generation/generation'
+    const imageUrl = 'https://dashscope.example/result.png'
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === endpoint) return Response.json({ output: { choices: [{ message: { content: [{ image: imageUrl }] } }] } })
+      if (url === imageUrl) return new Response(image, { headers: { 'content-type': 'image/png' } })
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    apply(ctx, { provider: 'dashscope', dashscopeEndpoint: 'https://dashscope.example/api/v1', saveToWorkspace: false })
+    const exec = { signal: new AbortController().signal } as never
+    await toolByName(tools, 'generate_image').execute({ prompt: 'one', ...args }, exec)
+    await expect(toolByName(tools, 'generate_images').execute({ prompts: ['two', 'three'], ...args }, exec)).resolves.toMatchObject({ failures: [] })
+    vi.mocked(ctx.attachments.readImage).mockResolvedValue({ data: image, ref: attachment('source') } as never)
+    await toolByName(tools, 'edit_image').execute({ prompt: 'edit', ...args }, execWithUserImages('source'))
+
+    const requests = fetchMock.mock.calls.filter(([url]) => url === endpoint)
+    expect(requests.map(([, init]) => JSON.parse(String(init?.body)).parameters.size)).toEqual(Array(4).fill(expected))
+  })
+
+  it.each(['4:5', '5:4', '21:9'])('rejects unsupported DashScope ratio %s without making an upstream request', async aspect_ratio => {
+    const { ctx, tools } = harnessContext()
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    apply(ctx, { provider: 'dashscope', saveToWorkspace: false })
+    const exec = { signal: new AbortController().signal } as never
+    const error = `DashScope does not support aspect_ratio "${aspect_ratio}". Supported ratios: 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16.`
+    await expect(toolByName(tools, 'generate_image').execute({ prompt: 'one', aspect_ratio }, exec)).rejects.toThrow(error)
+    await expect(toolByName(tools, 'generate_images').execute({ prompts: ['two'], aspect_ratio }, exec)).resolves.toMatchObject({
+      images: [],
+      failures: [{ index: 0, error: expect.stringContaining(error) }],
+    })
+    vi.mocked(ctx.attachments.readImage).mockResolvedValue({ data: new Uint8Array([137, 80, 78, 71]), ref: attachment('source') } as never)
+    await expect(toolByName(tools, 'edit_image').execute({ prompt: 'edit', aspect_ratio }, execWithUserImages('source'))).rejects.toThrow(error)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('forwards compatible quality and generation extras through single, batch and edit tools', async () => {
     const { ctx, tools } = harnessContext()
     const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgo=' }] }), { headers: { 'content-type': 'application/json' } }))
@@ -111,6 +186,27 @@ describe('image tool registration', () => {
     const editBody = JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))
     expect(editBody).toMatchObject({ size: '2048x1152', quality: 'medium' })
     expect(editBody).not.toHaveProperty('watermark')
+    vi.unstubAllGlobals()
+  })
+
+  it('forwards a per-call background and lets it override the channel default', async () => {
+    const { ctx, tools } = harnessContext()
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgo=' }] }), { headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    apply(ctx, { provider: 'openai-compat', openaiCompatBaseURL: 'https://relay.example/v1', openaiCompatModel: 'relay', openaiCompatExtraBody: { watermark: false, background: 'opaque' }, saveToWorkspace: false })
+    const exec = { signal: new AbortController().signal } as never
+    await toolByName(tools, 'generate_image').execute({ prompt: 'cutout', background: 'transparent' }, exec)
+    await toolByName(tools, 'generate_images').execute({ prompts: ['one', 'two'], background: 'transparent' }, exec)
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { model: 'relay', prompt: 'cutout', size: '1024x1024', watermark: false, background: 'transparent' },
+      { model: 'relay', prompt: 'one', size: '1024x1024', watermark: false, background: 'transparent' },
+      { model: 'relay', prompt: 'two', size: '1024x1024', watermark: false, background: 'transparent' },
+    ])
+    vi.mocked(ctx.attachments.readImage).mockResolvedValue({ data: new Uint8Array([137, 80, 78, 71]), ref: attachment('source') } as never)
+    await toolByName(tools, 'edit_image').execute({ prompt: 'cutout', background: 'transparent' }, execWithUserImages('source'))
+    const editForm = fetchMock.mock.calls.at(-1)?.[1]?.body as FormData
+    expect(editForm.get('background')).toBe('transparent')
+    await expect(toolByName(tools, 'generate_image').execute({ prompt: 'bad', background: 'checker' } as never, exec)).rejects.toThrow('background')
     vi.unstubAllGlobals()
   })
 
@@ -145,6 +241,83 @@ describe('image tool registration', () => {
       { signal: new AbortController().signal } as never,
     )).rejects.toThrow('Unknown OpenAI-compatible channel')
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('switches both chat tools to the ModelScope async flow when the channel selects that format (#140)', async () => {
+    vi.useFakeTimers()
+    try {
+      const { ctx, tools } = harnessContext()
+      let polls = 0
+      const fetchMock = vi.fn(async (url: unknown, init?: RequestInit) => {
+        const request = String(url)
+        if (request === 'https://api-inference.modelscope.cn/v1/images/generations') {
+          expect((init?.headers as Record<string, string>)['X-ModelScope-Async-Mode']).toBe('true')
+          return Response.json({ task_id: 'task-1' })
+        }
+        if (request === 'https://api-inference.modelscope.cn/v1/tasks/task-1') {
+          polls += 1
+          // One PENDING poll proves the loop; every later poll succeeds.
+          return Response.json(polls === 1 ? { task_status: 'PENDING' } : { task_status: 'SUCCEED', output_images: ['data:image/png;base64,iVBORw0KGgo='] })
+        }
+        throw new Error(`unexpected fetch ${request}`)
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      apply(ctx, {
+        provider: 'openai-compat',
+        openaiCompatBaseURL: 'https://api-inference.modelscope.cn/v1',
+        openaiCompatModel: 'MiniMax/MiniMax-H3-Image',
+        saveToWorkspace: false,
+      })
+      const exec = { signal: new AbortController().signal } as never
+      const generating = toolByName(tools, 'generate_image').execute({ prompt: 'one' }, exec)
+      // The first poll answers PENDING; stepping past the 5 s interval frees the loop.
+      await vi.advanceTimersByTimeAsync(5_001)
+      await generating
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api-inference.modelscope.cn/v1/images/generations')
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ model: 'MiniMax/MiniMax-H3-Image', prompt: 'one', size: '1024x1024' })
+      // Editing rides the same flow through the shared edit format, without the
+      // multipart /images/edits endpoint.
+      vi.mocked(ctx.attachments.readImage).mockResolvedValue({ data: new Uint8Array([137, 80, 78, 71]), ref: attachment('source') } as never)
+      await toolByName(tools, 'edit_image').execute({ prompt: 'edit' }, execWithUserImages('source'))
+      const editCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/images/generations'))
+      expect(editCalls).toHaveLength(2)
+      expect(JSON.parse(String(editCalls[1]![1]?.body)).image_url).toHaveLength(1)
+      expect(fetchMock.mock.calls.every(([url]) => !String(url).endsWith('/images/edits'))).toBe(true)
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('bounds a ModelScope chat edit by the configured cloud timeout (#140)', async () => {
+    vi.useFakeTimers()
+    try {
+      const { ctx, tools } = harnessContext()
+      vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+        const request = String(url)
+        if (request === 'https://api-inference.modelscope.cn/v1/images/generations') return Response.json({ task_id: 'task-1' })
+        if (request === 'https://api-inference.modelscope.cn/v1/tasks/task-1') return Response.json({ task_status: 'RUNNING' })
+        throw new Error(`unexpected fetch ${request}`)
+      }))
+      apply(ctx, {
+        provider: 'openai-compat',
+        openaiCompatBaseURL: 'https://api-inference.modelscope.cn/v1',
+        openaiCompatModel: 'MiniMax/MiniMax-H3-Image',
+        cloudTimeoutMs: 5_000,
+        saveToWorkspace: false,
+      })
+      vi.mocked(ctx.attachments.readImage).mockResolvedValue({ data: new Uint8Array([137, 80, 78, 71]), ref: attachment('source') } as never)
+      const executing = toolByName(tools, 'edit_image').execute({ prompt: 'edit' }, execWithUserImages('source'))
+      const rejection = expect(executing).rejects.toThrow('生图超时（5 秒未返回）')
+      await vi.advanceTimersByTimeAsync(4_999)
+      await vi.advanceTimersByTimeAsync(1)
+      await rejection
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('applies the configured cloud timeout to conversation generation', async () => {
@@ -252,7 +425,7 @@ describe('image tool registration', () => {
   it('installs the settings section through the modern service API', () => {
     const { ctx, tools, installSection } = harnessContext()
     apply(ctx, { provider: 'google', saveToWorkspace: false })
-    expect(tools.map(tool => tool.name)).toEqual(['canvas_state', 'view_canvas', 'generate_image', 'generate_images', 'edit_image', 'find_inspiration'])
+    expect(tools.map(tool => tool.name)).toEqual(['canvas_state', 'view_canvas', 'generate_image', 'generate_images', 'edit_image', 'decompose_image_layers', 'find_inspiration'])
     expect(installSection).toHaveBeenCalledTimes(1)
     const [owner, ns, schema, entry, hooks] = installSection.mock.calls[0] as unknown as [Context, string, unknown, unknown, { setSource(): void; onChange(): void }]
     expect(owner).toBe(ctx)
@@ -269,7 +442,7 @@ describe('image tool registration', () => {
   it('registers canvas tools, generate_image, and edit_image', () => {
     const { ctx, tools } = harnessContext()
     apply(ctx, { provider: 'google', saveToWorkspace: false })
-    expect(tools.map(tool => tool.name)).toEqual(['canvas_state', 'view_canvas', 'generate_image', 'generate_images', 'edit_image', 'find_inspiration'])
+    expect(tools.map(tool => tool.name)).toEqual(['canvas_state', 'view_canvas', 'generate_image', 'generate_images', 'edit_image', 'decompose_image_layers', 'find_inspiration'])
   })
 
   it('does not require webServer, so headless, acp and sdk profiles can activate it', async () => {
@@ -280,7 +453,7 @@ describe('image tool registration', () => {
   it('registers every tool without a webServer and mounts no routes', async () => {
     const { ctx, tools } = harnessContext({ webServer: false })
     apply(ctx, { provider: 'google', googleNative: true, googleEndpoint: 'https://relay.example/v1beta', googleModel: 'gemini-3-pro-image', saveToWorkspace: false })
-    expect(tools.map(tool => tool.name)).toEqual(['canvas_state', 'view_canvas', 'generate_image', 'generate_images', 'edit_image', 'find_inspiration'])
+    expect(tools.map(tool => tool.name)).toEqual(['canvas_state', 'view_canvas', 'generate_image', 'generate_images', 'edit_image', 'decompose_image_layers', 'find_inspiration'])
     const fetchMock = vi.fn(async () => Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: 'iVBORw0KGgo=', mimeType: 'image/png' } }] } }] }))
     vi.stubGlobal('fetch', fetchMock)
     await toolByName(tools, 'generate_image').execute({ prompt: 'one' }, { signal: new AbortController().signal } as never)
@@ -297,6 +470,17 @@ describe('image tool registration', () => {
     expect(paths).toContain(THUMB_ROUTE)
     expect(paths).toContain(VAULT_DELETE_ROUTE)
     expect(paths).toContain(VAULT_REFS_ROUTE)
+  })
+
+  it('searches both inspiration libraries when every field is a placeholder (#160)', async () => {
+    const { ctx, tools } = harnessContext()
+    apply(ctx, { provider: 'google', saveToWorkspace: false })
+    const tool = toolByName(tools, 'find_inspiration')
+    const signal = { signal: new AbortController().signal } as never
+    const filled = await tool.execute({ query: '水彩', category: '', source: 'all', limit: 0 }, signal) as { total: number; hits: unknown[] }
+    const plain = await tool.execute({ query: '水彩' }, signal) as { total: number; hits: unknown[] }
+    expect(filled).toEqual(plain)
+    expect(filled.hits.length).toBeGreaterThan(0)
   })
 
   it('serves reusable inspiration prompts to the agent with bounded hits', async () => {
@@ -926,7 +1110,7 @@ describe('GIF output through the conversation tools', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     apply(ctx, { provider: 'google', saveToWorkspace: false })
-    for (const args of [{ output_format: 'gif' }, { frame_count: 4 }, { frame_duration_ms: 100 }]) {
+    for (const args of [{ output_format: 'gif' }, { output_format: 'svg', frame_count: 4 }]) {
       await expect(toolByName(tools, 'generate_image').execute({ prompt: 'wave', ...args }, exec())).rejects.toThrow('only supported with provider=openai or openai-compat')
     }
     await expect(toolByName(tools, 'generate_images').execute({ prompts: ['wave'], output_format: 'gif' }, exec())).resolves.toMatchObject({ failures: [{ index: 0, error: expect.stringContaining('provider=openai or openai-compat') }] })
@@ -1062,6 +1246,39 @@ describe('GIF output through the conversation tools', () => {
     expect(value.images).toHaveLength(3)
   })
 
+  // #160: GPT-family models under strict schemas fill every optional field.
+  const filledStillArgs = {
+    aspect_ratio: '1:1', background: 'opaque', frame_count: 0, frame_duration_ms: 0, image_size: '1K',
+    output_format: 'png', quality: 'high', size: '1024x1024', workflow: '',
+  } as const
+
+  it('generates an ordinary still image when every optional field is filled with placeholders (#160)', async () => {
+    const { ctx, tools } = harnessContext()
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1kAAAAASUVORK5CYII='
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: png }] }), { headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    apply(ctx, { ...compatConfig })
+    await toolByName(tools, 'generate_image').execute({ prompt: 'boat', ...filledStillArgs }, exec())
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>
+    for (const field of ['output_format', 'frame_count', 'frame_duration_ms', 'workflow']) expect(body, field).not.toHaveProperty(field)
+    const batch = await toolByName(tools, 'generate_images').execute({ prompts: ['boat'], ...filledStillArgs }, exec()) as { failures: unknown[] }
+    expect(batch.failures).toEqual([])
+  })
+
+  it('does not reject filled-in OpenAI-only placeholders on other providers (#160)', async () => {
+    const { ctx, tools } = harnessContext()
+    vi.stubGlobal('fetch', vi.fn())
+    apply(ctx, { provider: 'google', saveToWorkspace: false })
+    await expect(toolByName(tools, 'generate_image').execute({ prompt: 'boat', ...filledStillArgs }, exec())).rejects.not.toThrow(/only supported with provider=openai/)
+  })
+
+  it('tells the model to drop output_format when the upstream refuses a GIF (#160)', async () => {
+    const { ctx, tools } = harnessContext()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message: 'GIF output is not available for this model.', param: 'output_format' } }), { status: 400, headers: { 'content-type': 'application/json' } })))
+    apply(ctx, { ...compatConfig })
+    await expect(toolByName(tools, 'generate_image').execute({ prompt: 'boat', output_format: 'gif', frame_count: 2 }, exec())).rejects.toThrow('output_format omitted')
+  })
+
   it('tells the model how to recover when frame fields arrive without a GIF', async () => {
     const { ctx, tools } = harnessContext()
     vi.stubGlobal('fetch', vi.fn())
@@ -1074,7 +1291,7 @@ describe('GIF output through the conversation tools', () => {
     apply(ctx, { ...compatConfig })
     for (const name of ['generate_image', 'generate_images']) {
       const properties = (toolByName(tools, name) as unknown as { parameters: { properties: Record<string, { description: string }> } }).parameters.properties
-      expect(properties.output_format?.description, name).toContain('Omit for an ordinary still image')
+      expect(properties.output_format?.description, name).toContain('Omit (or use png) for an ordinary still')
       expect(properties.frame_count?.description, name).toContain('Omit unless output_format=gif')
     }
   })
@@ -1258,6 +1475,21 @@ describe('GIF output through the conversation tools', () => {
       expect(formOf(fetchMock, 1).getAll('output_format')).toEqual(['gif'])
     })
 
+    it('edits the conversation image as a still when every selector and output field is a placeholder (#160)', async () => {
+      const { ctx, tools } = harnessContext()
+      const fetchMock = vi.fn(async () => pngResponse())
+      vi.stubGlobal('fetch', fetchMock)
+      apply(ctx, compatConfig)
+      sourceImage(ctx)
+      await toolByName(tools, 'edit_image').execute({
+        prompt: 'make the cat wave', source: 'conversation', source_attachment_id: '', source_attachment_ids: [], source_path: '', source_paths: [''],
+        output_format: 'png', frame_count: 0, frame_duration_ms: 0, workflow: '',
+      }, editExec())
+      const form = formOf(fetchMock, 0)
+      expect(form.get('image')).toBeInstanceOf(Blob)
+      for (const field of ['output_format', 'frame_count', 'frame_duration_ms']) expect(form.has(field), field).toBe(false)
+    })
+
     it('leaves a still edit request exactly as before', async () => {
       const { ctx, tools } = harnessContext()
       const fetchMock = vi.fn(async () => pngResponse())
@@ -1278,9 +1510,7 @@ describe('GIF output through the conversation tools', () => {
       vi.stubGlobal('fetch', fetchMock)
       apply(ctx, { provider: 'google', saveToWorkspace: false })
       sourceImage(ctx)
-      for (const args of [{ output_format: 'gif' }, { frame_count: 4 }, { frame_duration_ms: 100 }]) {
-        await expect(toolByName(tools, 'edit_image').execute({ prompt: 'wave', ...args }, editExec())).rejects.toThrow('only supported with provider=openai or openai-compat')
-      }
+      await expect(toolByName(tools, 'edit_image').execute({ prompt: 'wave', output_format: 'gif' }, editExec())).rejects.toThrow('only supported with provider=openai or openai-compat')
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -1311,7 +1541,7 @@ describe('GIF output through the conversation tools', () => {
       const { ctx, tools } = harnessContext()
       apply(ctx, compatConfig)
       const properties = (toolByName(tools, 'edit_image').parameters as { properties: Record<string, { enum?: string[]; description?: string }> }).properties
-      expect(properties.output_format?.enum).toEqual(['gif'])
+      expect(properties.output_format?.enum).toEqual(['png', 'gif'])
       expect(properties).toHaveProperty('frame_count')
       expect(properties).toHaveProperty('frame_duration_ms')
       expect(properties.output_format?.description).toContain('reference image')
@@ -1323,7 +1553,7 @@ describe('GIF output through the conversation tools', () => {
   })
 })
 
-describe('GIF originals kept for the conversation card', () => {
+describe('generated originals kept for the conversation card', () => {
   const dirs: string[] = []
   afterEach(async () => {
     vi.unstubAllGlobals()
@@ -1356,6 +1586,62 @@ describe('GIF originals kept for the conversation card', () => {
     expect(schemaOf(toolByName(tools, 'generate_image')).properties.original).toEqual(expected)
     expect(schemaOf(toolByName(tools, 'edit_image')).properties.original).toEqual(expected)
     expect(schemaOf(toolByName(tools, 'generate_images')).properties.images?.items.properties.original).toEqual(expected)
+  })
+
+  it('stores a requested Seedream PNG the host normalized without calling it an animation in the model text', async () => {
+    const { ctx, tools } = harnessContext()
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    vi.mocked(ctx.attachments.saveImage).mockResolvedValue({ ...attachment('sha256:jpeg-normalized'), mediaType: 'image/jpeg', bytes: 20 })
+    const fetchMock = vi.fn(async () => jsonResponse(Buffer.from(png).toString('base64')))
+    vi.stubGlobal('fetch', fetchMock)
+    const dir = await vaultDir()
+    apply(ctx, {
+      provider: 'seedream', seedreamBaseURL: 'https://ark.example/v1', seedreamModel: 'doubao-seedream-5-0-260128',
+      seedreamOutputFormat: 'png', saveToWorkspace: false, vaultDir: dir,
+    })
+
+    const tool = toolByName(tools, 'generate_image')
+    const value = await tool.execute({ prompt: 'a lossless PNG' }, exec()) as Record<string, unknown>
+    const key = createHash('sha256').update(png).digest('hex')
+    expect(value.original).toEqual({ key, bytes: png.byteLength, mediaType: 'image/png' })
+    await expect(stat(join(dir, key.slice(0, 2), `${key}.png`))).resolves.toMatchObject({ size: png.byteLength })
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ output_format: 'png' })
+
+    const rendered = tool.output.render({ prompt: 'a lossless PNG' }, value as never)
+    const text = rendered[0]?.type === 'text' ? rendered[0].text : ''
+    expect(text).not.toContain('Original animation')
+    const gifRendered = tool.output.render({ prompt: 'wave' }, {
+      attachment: webp(), provider: 'openai-compat', model: 'relay', output: 'auto', original,
+      animation: { frames: 8, frameDurationMs: 120, durationMs: 960 },
+    } as never)
+    const gifText = gifRendered[0]?.type === 'text' ? gifRendered[0].text : ''
+    expect(gifText).toContain('Original animation')
+  })
+
+  it('reports when Seedream drops a transparent edit background after the Ark 400 fallback', async () => {
+    const { ctx, tools } = harnessContext()
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('transparent background requires exactly one input image', { status: 400 }))
+      .mockResolvedValueOnce(jsonResponse(Buffer.from(png).toString('base64')))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(ctx.attachments.readImage).mockResolvedValue({ data: png, ref: attachment('source') } as never)
+    apply(ctx, {
+      provider: 'seedream', seedreamBaseURL: 'https://ark.example/v1', seedreamModel: 'doubao-seedream-5-0-260128',
+      seedreamBackground: 'transparent', saveToWorkspace: false, vaultDir: await vaultDir(),
+    })
+
+    const tool = toolByName(tools, 'edit_image')
+    const value = await tool.execute({ prompt: 'cut out the subject' }, execWithUserImages('source', 'second')) as { notice?: string }
+    const notice = 'Note for the user: Seedream rejected a transparent background for these reference images, so the result has an opaque background.'
+    expect(value.notice).toBe(notice)
+    expect(ctx.logger.warn).toHaveBeenCalledWith('dsh-image-gen: Seedream rejected the transparent background for these reference images; retrying with an opaque background')
+    const rendered = tool.output.render({ prompt: 'cut out the subject' }, value as never)
+    const text = rendered[0]?.type === 'text' ? rendered[0].text : ''
+    expect(text).toContain(notice)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const secondBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as Record<string, unknown>
+    expect(secondBody.background).toBeUndefined()
   })
 
   it('carries the original through a run_code dispatch, whose card sees only the rendered text', async () => {

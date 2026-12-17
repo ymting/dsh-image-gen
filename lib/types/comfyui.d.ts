@@ -1,6 +1,7 @@
 /** ComfyUI text-to-image and image-to-image adapters using an imported API-format workflow. */
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
 import { type ComfyUISize } from './comfyui-workflow.js';
+import type { WithProviderTransport } from './provider-transport.js';
 export interface GeneratedComfyUIImage {
     data: Uint8Array;
     mediaType: ImageMediaType;
@@ -12,7 +13,7 @@ export interface ComfyUISourceImage {
     data: Uint8Array;
     mediaType: ImageMediaType;
 }
-interface ComfyUIJobInput {
+interface ComfyUIJobInput extends WithProviderTransport {
     baseURL: string;
     timeoutMs: number;
     signal: AbortSignal;

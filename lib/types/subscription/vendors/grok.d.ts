@@ -30,5 +30,5 @@ export declare function grokIdentityHeaders(blob: SubscriptionBlob): Record<stri
 export declare function grokExchangeCode(cfg: {
     clientId: string;
     redirectUri: string;
-}, pkce: Pkce, code: string): Promise<SubscriptionBlob>;
-export declare function grokRefresh(blob: SubscriptionBlob): Promise<SubscriptionBlob>;
+}, pkce: Pkce, code: string, fetchImpl?: typeof fetch): Promise<SubscriptionBlob>;
+export declare function grokRefresh(blob: SubscriptionBlob, fetchImpl?: typeof fetch): Promise<SubscriptionBlob>;

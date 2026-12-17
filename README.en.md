@@ -15,15 +15,17 @@
 <p>
   <a href="https://www.npmjs.com/package/dsh-image-gen"><img src="https://img.shields.io/npm/v/dsh-image-gen?style=flat-square&color=4f6ef7" alt="npm version" /></a>
   <a href="https://www.npmjs.com/package/dsh-image-gen"><img src="https://img.shields.io/npm/dm/dsh-image-gen?style=flat-square&color=10b981" alt="npm downloads" /></a>
-  <a href="https://github.com/shanliuling/dsh-image-gen/actions/workflows/ci.yml"><img src="https://github.com/shanliuling/dsh-image-gen/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://dsh-insights.com/p/shanliuling/dsh-image-gen"><img src="https://dsh-insights.com/badge/shanliuling/dsh-image-gen.svg" alt="DSH Insights health" /></a>
+  <a href="https://trendoday.com/github/repo/shanliuling/dsh-image-gen"><img src="https://trendoday.com/badge/github/repo/shanliuling/dsh-image-gen.svg?style=flat" alt="Trendoday · GitHub Trending TypeScript daily rank #8" /></a>
+  <a href="https://dshmarket.com/categories/workflow/"><img src="https://img.shields.io/badge/DSH%20Market-Workflow%20downloads%20%232-A45023?style=flat-square" alt="DSH Market Workflow category download rank #2" /></a>
   <a href="https://github.com/shanliuling/dsh-image-gen/stargazers"><img src="https://img.shields.io/github/stars/shanliuling/dsh-image-gen?style=flat-square" alt="GitHub stars" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-f5c542?style=flat-square" alt="License: Apache-2.0" /></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-Community-555?style=flat-square" alt="LINUX DO" /></a>
 </p>
 
 <p>
-  <a href="https://atomgit.com/shanliuling/dsh-image-gen"><img src="https://atomgit.com/shanliuling/dsh-image-gen/star/new_badge.svg" alt="AtomGit" height="55" /></a>
+  <a href="https://trendshift.io/repositories/167406"><img src="https://trendshift.io/api/badge/repositories/167406" alt="GitHub Trending TypeScript daily rank #8 · Trendshift" width="182" height="40" /></a>
+  <a href="https://trendoday.com/github/repo/shanliuling/dsh-image-gen"><img src="https://trendoday.com/badge/github/repo/shanliuling/dsh-image-gen.svg" alt="GitHub Trending TypeScript daily rank #8 · Trendoday" height="40" /></a>
+  <a href="https://atomgit.com/shanliuling/dsh-image-gen"><img src="https://atomgit.com/shanliuling/dsh-image-gen/star/new_badge.svg" alt="AtomGit" height="40" /></a>
 </p>
 
 <p>
@@ -74,7 +76,7 @@ No parameters to learn, no pages to switch. Just say it in a DSH chat:
 | "Make 4 illustrations for my *Coffee Shop Grand Opening* post, consistent flat style, 16:9" | 🔁 **Batch generation in chat**: the Agent splits the request into 4 prompts and generates them one by one, all delivered in a single reply |
 | "Draw a coffee shop menu in hand-drawn style #123" | ✨ **Inspiration on autopilot**: the Agent searches the 500+ example library for that style, then applies the template |
 | "Turn the sketch I drew on the canvas into a finished illustration" | ✏️ **Reads the canvas**: the Agent looks at your canvas selection and turns the draft into an image |
-| "Turn the sword I circled into an axe, keep everything else" | 🎯 **Edit what you circle**: only the marked area changes |
+| "Turn the sword I circled into an axe, keep everything else" | 🎯 **Edit what you circle**: the Agent edits the area you marked |
 | "Keep this character exactly the same, but put them in a snowy scene" | 🎭 **Identity consistency**: edits keep the same person or object instead of a lookalike |
 | "Same prompt, one from GPT and one from Gemini, side by side" | ⚖️ **Multi-model comparison**: runs several models concurrently and lays the results out on one canvas |
 | "Turn this character into a looping GIF of them waving" | 🎞️ **Animated GIFs**: generates a looping animation that plays in the card, with speed control and per-frame edit notes |
@@ -126,6 +128,10 @@ pnpm dsh plugin --profile web add ./dsh-image-gen
 
 ### 2. Configure a Provider
 
+Expand **Per-provider proxy settings** in the plugin settings. It starts collapsed and shows only configured providers by default; switch to **Unconfigured** or **All** to see others. For each provider choose **Inherit host** (default; unchanged network behavior), **Direct** (bypass the DSH application-level proxy), or **Use proxy** for each provider. Enter an `http://`, `https://`, or `socks5://` address reachable from the DSH host, such as `http://127.0.0.1:7890`. Do not include a username, password, path, or query. All OpenAI-compatible relay channels share that provider's setting. Chat model routing is unchanged. After saving, use **Test connection** for cloud providers or ComfyUI; for subscriptions this button only checks sign-in status.
+
+The provider setting applies to API calls, task polling, model lists, and ordinary result downloads. Browser pages used for subscription sign-in still use the browser's network settings. Strict URL downloads require a validated direct connection and fail explicitly with a provider proxy rather than bypass it or relax validation. Seedream layer decomposition follows `strictImageDownloads` for its layer downloads too: by default they are ordinary result downloads and can use an explicit proxy; with strict downloads on they are strict and do not support one.
+
 After restarting DSH, click the **Plugins** icon in the left sidebar, then click **dsh-image-gen** under **Installed** — the Image Generation settings form lives on the plugin's detail page:
 
 **Plugins panel → Installed → dsh-image-gen**
@@ -172,7 +178,7 @@ Keep the character and composition unchanged, then add black sunglasses to the c
 
 <br />
 
-For more precise parameter control, open **Gallery** from the conversation header, then switch between **Gallery / Studio / Inspiration / Favorites**.
+For more precise parameter control, open **Gallery** from the conversation header, then switch between **Gallery / Studio / Inspiration / Favorites**. On DSH versions with the global left sidebar, the **Images** entry there opens the same gallery.
 
 ---
 
@@ -206,14 +212,17 @@ Post illustrations, storyboards, series art, or several variations on a theme—
 Sketch on an infinite canvas, lay out references, circle what should change, then just tell the AI what you want. **The Agent sees what is on the canvas and what you have selected**, so there is no need to screenshot, upload, or describe positions.
 
 - **Sketch → image**: draw a rough outline, select it, and say "make this a cartoon character".
-- **Edit what you circle**: mark an area on an existing image and say "turn this into an axe"; only the circled part changes.
+- **Edit what you circle**: mark an area on an existing image and say "turn this into an axe"; the Agent edits the circled area. The model regenerates the whole image, so the rest usually stays the same but is not guaranteed to.
+- **Erase / Local redraw**: select an image on the canvas, click **Erase** or **Local redraw**, and paint over the area with the red brush (a closed loop fills its interior). Erase runs right away; Local redraw also takes one line describing the change. **Every pixel outside the painted area stays byte-identical to the original**; the result replaces the image in place, one Ctrl+Z restores the original, and the result is saved to the Gallery. Requires a workbench channel that supports image editing.
 - **Combine references**: drag images from Recent generations or the Gallery onto the canvas, or click Send to canvas on a thumbnail, then select several together as references. Repeated imports of the same history item are deduplicated.
 - Every result stays on the canvas, so you can keep iterating from any version.
+
+> **HTTPS deployment note**: tldraw 5 treats HTTPS on a non-localhost host as production and requires a valid tldraw license key before it will render the infinite canvas. Enter your key in the **Infinite canvas** section of the plugin settings (the configuration field is `tldrawLicenseKey`). Without one, the canvas stops rendering after about five seconds and the console reports `No tldraw license key provided!`; all other image features keep working. You can request a license at [tldraw.dev](https://tldraw.dev/get-a-license/trial) (a 100-day trial is available).
 
 <div align="center">
   <img src="docs/assets/readme/canvas-edit.webp" alt="Circle the sword on the canvas, say one sentence, and the Agent swaps only the sword for an axe" width="100%" />
   <br />
-  <sub><b>Edit what you circle</b>: circle the swordswoman's blade, ask for an axe, and the Agent confirms what you marked, then changes only that.</sub>
+  <sub><b>Edit what you circle</b>: circle the swordswoman's blade, ask for an axe, and the Agent confirms what you marked, then edits that area.</sub>
   <br /><br />
   <img src="docs/assets/readme/canvas-sketch.webp" alt="Draw a stick-figure sketch on the canvas and the Agent turns it into an anime swordswoman with the same pose" width="100%" />
   <br />
@@ -276,10 +285,12 @@ Ships with a hand-drawn style cookbook (styles / layouts / theme colors) and the
 
 ### 🎛️ Studio: hands-on control, no chat needed
 
-When you want precise control, open **Gallery → Studio** from the conversation header and every parameter is right there.
+When you want precise control, open **Gallery → Studio** from the conversation header or the sidebar's **Images** entry, and every parameter is right there.
 
 - **Start from inspiration**: click "Send to Studio" in the inspiration library and the prompt is filled in.
 - **Every parameter in view**: pick the Provider, model, aspect ratio, quality, and watermark separately; generate 1–4 candidates and save only the ones you like.
+- The provider picker shows configured providers by default; check "Show all providers" to see the rest.
+- Each provider remembers its aspect ratio, resolution, generation quality, and watermark choices.
 - **Keep editing past results**: drag an image in from Recent generations and click "Continue editing" to make it the image-to-image reference (up to 5).
 - Switch between single model and multi-model comparison in one click.
 
@@ -378,7 +389,7 @@ Bring private image generation on your local GPU directly into Agent conversatio
 - **BYOK:** API keys are stored through the DSH Credentials service and are never displayed in plaintext on the settings page.
 - **Subscription sign-in:** Subscription tokens are saved in DSH Credentials after your authorized sign-in, fully isolated from API keys; the browser side never touches a token.
 - **Cloud requests:** The prompt and reference images used for a request are sent to the selected Provider. Follow that Provider's terms of service.
-- **Provider image downloads:** Downloads use the host's existing network and proxy configuration without additional Fake-IP, private-address or loopback blocking. Complete SSRF target restrictions are not currently provided.
+- **Provider image downloads:** Ordinary downloads use the provider's routing setting, inheriting the host network by default, with no additional Fake-IP, private-address, or loopback blocking. See `strictImageDownloads` above for validated public destinations.
 - **Local ComfyUI:** Requests are sent to the configured ComfyUI address.
 - **Workspace files:** When workspace saving is enabled, chat results are written to disk; Studio saves only the candidates you select.
 - **GIF originals:** The original file of an animated result is also kept in the raw-image vault (`vaultEnabled` turns it off) so the card can play and export it; it is removed together with the gallery entry.
@@ -413,7 +424,7 @@ Up to 10 per batch call; beyond that, the plugin tells the Agent to split the re
 <details>
 <summary><strong>Where are generated images saved?</strong></summary>
 
-When “Save to workspace” is enabled, chat results are saved to the `dsh-image-gen/` subdirectory of the current workspace by default. You can change this directory in Settings. Studio candidates remain on the temporary canvas until you select which results should enter the gallery and be saved.
+When “Save to workspace” is enabled, chat results are saved to the `dsh-image-gen/` subdirectory of the current workspace by default. You can change this directory in Settings; compatible DSH versions can also list the files in the turn-end deliverables card. Studio candidates remain on the temporary canvas until you select which results should enter the gallery and be saved.
 
 </details>
 
@@ -423,6 +434,8 @@ When “Save to workspace” is enabled, chat results are saved to the `dsh-imag
 In Google Gemini settings, select “Native generateContent” under “Request protocol”, enter the relay's API base URL (for example, `https://your-relay.example/v1beta`), and save. This applies to conversation generation, editing, and Studio. An existing full Interactions URL can also be kept; the plugin builds the native endpoint using the selected model.
 
 The configuration field is `googleNative: true`. It defaults to `false`, keeping existing users on the Interactions protocol.
+
+Some relays answer native requests with a `fileData` file reference instead of inline base64. The plugin downloads that reference before saving it, but only HTTP(S) references are supported: schemes such as `gs://` are rejected in both download modes. With `strictImageDownloads` on, the download follows the same public-HTTPS policy as every other provider and refuses a provider proxy.
 
 </details>
 
@@ -434,9 +447,37 @@ Studio and multi-model comparison currently support cloud Providers only; ComfyU
 </details>
 
 <details>
+<summary><strong>Why does the infinite canvas stay blank on an HTTPS domain, with "No tldraw license key provided" in the console?</strong></summary>
+
+The tldraw 5 SDK enforces licensing in production, which includes HTTPS on a non-localhost host. Enter your own tldraw license key in the **Infinite canvas** section of the plugin settings (configuration field `tldrawLicenseKey`), then reopen the workbench or reload the page. The key is a public string: it ships to the browser and is validated against the deployment domain, so it must match the domain you use to access DSH.
+
+Without a key, the infinite canvas still works on `localhost` or in development; on an HTTPS deployment it stops rendering after about five seconds, while every other image feature keeps working. You can request a 100-day trial at [tldraw.dev](https://tldraw.dev/get-a-license/trial); commercial and hobby licenses are listed on the [tldraw pricing page](https://tldraw.dev/pricing).
+
+</details>
+
+<details>
 <summary><strong>Does deleting an item from the gallery remove its chat message?</strong></summary>
 
 No. Deleting a gallery record does not modify the original chat message. You may separately choose to remove the corresponding local image file from the workspace. File deletion is normally irreversible, so confirm carefully.
+
+</details>
+
+<details>
+<summary><strong>What if pnpm blocks build scripts during a GitHub install?</strong></summary>
+
+If pnpm reports `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`, open the profile's `pnpm-workspace.yaml` at the path shown by DSH. Set the exact key printed by pnpm to `true` under `allowBuilds`, then rerun the GitHub install command. If a later commit triggers the error again, use the new key. The npm package is prebuilt and ready to install.
+
+</details>
+
+<details>
+<summary><strong>Uploading a reference image shows “the current model does not support images”. What now?</strong></summary>
+
+The message comes from the DSH host, not from the plugin: before sending, DSH checks whether the **chat model** accepts images. If the chat model is text-only (for example Kilo), a message with an image is blocked before it ever reaches the plugin. The image model configured in the plugin (for example Gemini 3.1 Flash Image through a Google One subscription) is a separate model that the host does not look at in this step.
+
+Workarounds:
+
+1. Switch the chat model to one that accepts image input and keep your image provider as it is. Images are always produced by the provider configured in the plugin, whichever chat model you use.
+2. To keep the chat model, put the reference image in the current workspace instead of uploading it, and name its path in chat, for example “Use ref/cat.png in the workspace as the reference and give the cat sunglasses”. `edit_image` reads workspace files through `source_path` / `source_paths`, which skips the chat model's image check.
 
 </details>
 

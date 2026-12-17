@@ -10,11 +10,11 @@ import { clearTlLandings, registerTlLandingConsumer } from '../src/client/tl/tl-
 // Execute the actual component event callbacks without a browser or a DSH host.
 vi.mock('react', async original => ({ ...await original<typeof import('react')>(),
   memo: (fn: unknown) => fn, useId: () => 'test-canvas', useCallback: (fn: unknown) => fn,
-  useRef: (current: unknown) => ({ current }), useState: (initial: unknown) => [initial, vi.fn()],
+  useRef: (current: unknown) => ({ current }), useMemo: (fn: () => unknown) => fn(), useState: (initial: unknown) => [initial, vi.fn()],
   useEffect: vi.fn(),
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }))
-vi.mock('tldraw', () => ({ Tldraw: () => null, DefaultToolbar: () => null, createShapeId: (id: string) => `shape:${id}` }))
+vi.mock('tldraw', () => ({ Tldraw: () => null, DefaultToolbar: () => null, DefaultStylePanel: () => null, createShapeId: (id: string) => `shape:${id}` }))
 vi.mock('../src/client/tl/tl-brand-theme.js', () => ({ applyBrandTheme: vi.fn(), syncTldrawThemeWithHost: () => vi.fn() }))
 vi.mock('../src/client/tl/canvas-sync.js', () => ({ startCanvasSync: () => Object.assign(vi.fn(), { retry: vi.fn() }) }))
 vi.mock('../src/client/image-cache.js', () => ({ fetchAttachmentBlob: vi.fn(), clearAttachmentCache: vi.fn() }))
@@ -24,7 +24,12 @@ const item = { id: 'g-123', prompt: 'a cat', provider: 'google' as const, model:
   attachment: { attachmentId: 'sha256:cat', mediaType: 'image/png' as const, bytes: 3, width: 32, height: 24 } }
 const stops: Array<() => void> = []
 beforeEach(() => vi.mocked(fetchAttachmentBlob).mockReset().mockResolvedValue(new Blob(['png'], { type: 'image/png' })))
-afterEach(() => { for (const stop of stops.splice(0).reverse()) stop(); clearTlLandings() })
+afterEach(() => { for (const stop of stops.splice(0).reverse()) stop(); clearTlLandings(); vi.unstubAllGlobals() })
+
+/** The Tldraw element, inside the erase-target context provider. */
+function tldrawOf(component: any): any {
+  return component.props.children[0].props.children
+}
 
 function mountedCanvas() {
   const component: any = (StudioTlCanvas as any)({ lang: 'zh' })
@@ -35,14 +40,29 @@ function mountedCanvas() {
     createAssets: (values: any[]) => { for (const asset of values) assets.set(asset.id, asset) },
     createShapes: (values: any[]) => { shapes.push(...values.map(shape => ({ ...shape, typeName: 'shape' }))) },
     getViewportPageBounds: () => ({ minX: 0, minY: 0, maxX: 1200, maxY: 800, w: 1200, h: 800, center: { x: 600, y: 400 } }),
+    getCurrentPageId: () => 'page:main', setCurrentPage: vi.fn(), select: vi.fn(), zoomToSelection: vi.fn(),
     getCurrentPageShapes: () => shapes, getShapePageBounds: () => ({ minX: 0, minY: 0, maxX: 0, maxY: 0 }),
   }
-  stops.push(component.props.children[0].props.onMount(editor))
+  stops.push(tldrawOf(component).props.onMount(editor))
   return { component, shapes }
 }
 
-function dropEvent(raw = '') {
-  return { dataTransfer: { getData: (type: string) => type === GALLERY_IMAGE_MIME ? raw : '' }, preventDefault: vi.fn(), stopPropagation: vi.fn() }
+function dropEvent(raw = '', types = raw.length > 0 ? [GALLERY_IMAGE_MIME] : []) {
+  return {
+    dataTransfer: { types, getData: (type: string) => type === GALLERY_IMAGE_MIME ? raw : '' },
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+  }
+}
+
+function stubWindowDragend() {
+  class TestDragEvent {
+    constructor(public type: string) {}
+  }
+  const dispatchEvent = vi.fn()
+  vi.stubGlobal('DragEvent', TestDragEvent)
+  vi.stubGlobal('window', { dispatchEvent })
+  return dispatchEvent
 }
 
 describe('history canvas action wiring', () => {
@@ -117,6 +137,29 @@ describe('history canvas action wiring', () => {
     expect(c.shapes).toHaveLength(1)
   })
 
+  it.each([
+    { name: 'an external file drop', raw: '', types: ['Files'], intercepted: false },
+    { name: 'a gallery drop carrying files', raw: JSON.stringify({ galleryId: item.id, ...item }), types: ['Files', GALLERY_IMAGE_MIME], intercepted: true },
+  ])('dispatches window dragend for $name', async ({ raw, types, intercepted }) => {
+    const c = mountedCanvas(), dispatchEvent = stubWindowDragend()
+    const event = dropEvent(raw, types)
+    c.component.props.onDropCapture(event)
+    expect(dispatchEvent).toHaveBeenCalledOnce()
+    expect(dispatchEvent.mock.calls[0]?.[0]).toMatchObject({ type: 'dragend' })
+    if (intercepted) {
+      expect(event.stopPropagation).toHaveBeenCalledOnce()
+      await vi.waitFor(() => expect(c.shapes).toHaveLength(1))
+    } else {
+      expect(event.stopPropagation).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each([{ types: [GALLERY_IMAGE_MIME] }, { types: [] }])('does not dispatch window dragend for drop types $types', ({ types }) => {
+    const c = mountedCanvas(), dispatchEvent = stubWindowDragend()
+    c.component.props.onDropCapture(dropEvent('', types))
+    expect(dispatchEvent).not.toHaveBeenCalled()
+  })
+
   it.each(['', 'bad json', '{}'])('leaves external files and non-plugin drops to the original tldraw handler', raw => {
     const c = mountedCanvas(), event = dropEvent(raw)
     c.component.props.onDropCapture(event)
@@ -167,5 +210,21 @@ describe('history canvas action wiring', () => {
     stop()
     button.props.onClick({ stopPropagation: vi.fn() })
     expect(onToast).toHaveBeenCalledWith('请先打开无限画布')
+  })
+})
+
+describe('tldraw license wiring', () => {
+  it('passes the configured license key to the editor', () => {
+    const component: any = (StudioTlCanvas as any)({ lang: 'zh', licenseKey: 'tldraw-abc123' })
+    const editor = tldrawOf(component)
+    expect(editor.props.licenseKey).toBe('tldraw-abc123')
+    expect(editor.key).toBe('tldraw-abc123')
+  })
+
+  it('leaves the license prop absent when no key is configured', () => {
+    const component: any = (StudioTlCanvas as any)({ lang: 'zh' })
+    const editor = tldrawOf(component)
+    expect(editor.props).not.toHaveProperty('licenseKey')
+    expect(editor.key).toBe('')
   })
 })

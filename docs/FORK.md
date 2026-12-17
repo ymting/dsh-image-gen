@@ -189,3 +189,10 @@ git tag vX.Y.Z-fork.1 && git push origin merge/vX.Y.Z --tags
 三项能力中，第 3 项已被上游吸收；第 1、2 项仍是 fork 独有，且都做成配置开关且默认
 关闭，因此即使上游将来合入，也不会产生行为冲突——最坏情况是配置项重复，删掉本
 fork 的对应实现即可。
+
+**2026-12-17 已合并 `upstream/main`（包含 `v0.13.0` 与 `#210` DSH 0.3 集成）**，fork 版本升至 `0.13.0-fork.1`：
+
+- `package.json`：保留 fork 的移除 `prepare`、`prepack` 校验与版本 `0.13.0-fork.1`，并合入上游新增的 `undici@8.13.1` 依赖与 React 18/19 peerDependencies；
+- `src/openai-compatible.ts`、`src/index.ts`、`src/studio.ts`：保留 fork 的 `preferUrl` 自动回退、`accept-encoding: gzip, deflate` 与 `debugTiming`，同时内部请求走上游的 `input.transport?.fetch ?? fetch`（per-provider 代理）、空模型名省略与 `modelscopeAsync` 异步任务分支；
+- `src/client/index.tsx`：保留「取图方式」全局开关与渠道三态设置，同时保留上游 `tldrawLicenseKey` 与草稿保留逻辑；
+- `pnpm typecheck`、`pnpm test`（104 个测试文件 / 1545 项测试）、`pnpm build` 与 `node scripts/check-lib-fresh.mjs` 全部通过。

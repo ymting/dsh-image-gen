@@ -1,4 +1,5 @@
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
+import { type WithProviderTransport } from './provider-transport.js';
 import { type ArkOutputOptions } from './shared.js';
 /**
  * What an images request can return: the raster types the attachment layer
@@ -34,8 +35,8 @@ export interface CompatibleReferenceImage {
     data: Uint8Array;
     mediaType: ImageMediaType;
 }
-/** [FORK] 生成请求的入参；抽成接口让 url / b64 两条路径共用同一份类型。 */
-export interface OpenAICompatibleGenerateInput {
+/** [FORK] 生成请求的入参；抽成类型让 url / b64 两条路径共用同一份类型。 */
+export type OpenAICompatibleGenerateInput = WithProviderTransport & {
     provider: 'openai' | 'openai-compat' | 'seedream' | 'xai' | 'zhipu';
     apiKey: string;
     baseURL: string;
@@ -68,11 +69,22 @@ export interface OpenAICompatibleGenerateInput {
      * `false`/缺省时与上游行为完全一致。
      */
     preferUrl?: boolean;
-}
+    /**
+     * ModelScope-style async task mode (#140): the generations endpoint answers
+     * `{"task_id": ...}` and the image URLs only appear after polling
+     * `/v1/tasks/{task_id}`. Opt-in per channel through the `modelscopeAsync`
+     * edit format, so every other relay keeps today's request shape untouched.
+     */
+    asyncImages?: boolean;
+};
 export declare function generateOpenAICompatibleImage(input: OpenAICompatibleGenerateInput): Promise<GeneratedCompatibleImage>;
-/** How the edits endpoint expects its request body (#41). */
-export type CompatEditFormat = 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'xaiJson' | 'qwenJson';
-export declare function editOpenAICompatibleImage(input: {
+/**
+ * How the edits endpoint expects its request body (#41). `modelscopeAsync`
+ * additionally switches generation itself to ModelScope's async task flow
+ * (#140): submit → poll `/v1/tasks/{id}` → download `output_images`.
+ */
+export type CompatEditFormat = 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'xaiJson' | 'qwenJson' | 'modelscopeAsync';
+export declare function editOpenAICompatibleImage(input: WithProviderTransport & {
     apiKey: string;
     baseURL: string;
     model: string;
@@ -113,6 +125,11 @@ export declare function editOpenAICompatibleImage(input: {
      */
     extraBody?: Readonly<Record<string, unknown>>;
 }): Promise<GeneratedCompatibleImage>;
+/**
+ * Models that fill every field keep retrying a GIF or SVG the upstream already
+ * refused (#160); tell them plainly how to get the still image instead.
+ */
+export declare function outputFormatRejectionHint(status: number, text: string): string;
 /**
  * Decode a response body a relay sent compressed while the runtime did not
  * decode it itself.

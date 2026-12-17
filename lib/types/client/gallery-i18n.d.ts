@@ -45,6 +45,7 @@ export declare const DICT: {
         readonly download: "下载图片";
         readonly copyImg: "复制图片";
         readonly copyPpt: "复制 Prompt";
+        readonly editInCanvas: "在画布中编辑";
         readonly regenerate: "重新生成";
         readonly regenerateTitle: "重新生成图片";
         readonly regenerateHint: "可按需修改 Prompt，基于当前模型和比例在画廊生成一张新图片。";
@@ -161,6 +162,7 @@ export declare const DICT: {
         readonly download: "Download";
         readonly copyImg: "Copy Image";
         readonly copyPpt: "Copy Prompt";
+        readonly editInCanvas: "Edit in canvas";
         readonly regenerate: "Regenerate";
         readonly regenerateTitle: "Regenerate Image";
         readonly regenerateHint: "Edit prompt if needed. A new image will be generated and added to the gallery.";

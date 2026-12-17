@@ -6,7 +6,7 @@
 
 <p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
-# 🎨 dsh-image-gen
+# <img src="docs/assets/readme/logo-icon.webp" alt="鲸鱼娘" width="58" height="58" align="middle" /> dsh-image-gen
 
 ### 在 DeepSeek Harness 里，用说话的方式画图
 
@@ -15,15 +15,17 @@
 <p>
   <a href="https://www.npmjs.com/package/dsh-image-gen"><img src="https://img.shields.io/npm/v/dsh-image-gen?style=flat-square&color=4f6ef7" alt="npm version" /></a>
   <a href="https://www.npmjs.com/package/dsh-image-gen"><img src="https://img.shields.io/npm/dm/dsh-image-gen?style=flat-square&color=10b981" alt="npm downloads" /></a>
-  <a href="https://github.com/shanliuling/dsh-image-gen/actions/workflows/ci.yml"><img src="https://github.com/shanliuling/dsh-image-gen/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://dsh-insights.com/p/shanliuling/dsh-image-gen"><img src="https://dsh-insights.com/badge/shanliuling/dsh-image-gen.svg" alt="DSH Insights health" /></a>
+  <a href="https://trendoday.com/github/repo/shanliuling/dsh-image-gen"><img src="https://trendoday.com/badge/github/repo/shanliuling/dsh-image-gen.svg?style=flat" alt="Trendoday · GitHub Trending TypeScript 日榜第 8 名" /></a>
+  <a href="https://dshmarket.com/categories/workflow/"><img src="https://img.shields.io/badge/DSH%20Market-Workflow%20%E4%B8%8B%E8%BD%BD%E6%A6%9C%20%232-A45023?style=flat-square" alt="DSH Market Workflow 分类下载榜第 2 名" /></a>
   <a href="https://github.com/shanliuling/dsh-image-gen/stargazers"><img src="https://img.shields.io/github/stars/shanliuling/dsh-image-gen?style=flat-square" alt="GitHub stars" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-f5c542?style=flat-square" alt="License: Apache-2.0" /></a>
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/LINUX%20DO-社区友链-555?style=flat-square" alt="LINUX DO" /></a>
 </p>
 
 <p>
-  <a href="https://atomgit.com/shanliuling/dsh-image-gen"><img src="https://atomgit.com/shanliuling/dsh-image-gen/star/new_badge.svg" alt="AtomGit" height="55" /></a>
+  <a href="https://trendshift.io/repositories/167406"><img src="https://trendshift.io/api/badge/repositories/167406" alt="GitHub Trending TypeScript 日榜第 8 名 · Trendshift" width="182" height="40" /></a>
+  <a href="https://trendoday.com/github/repo/shanliuling/dsh-image-gen"><img src="https://trendoday.com/badge/github/repo/shanliuling/dsh-image-gen.svg" alt="GitHub Trending TypeScript 日榜第 8 名 · Trendoday" height="40" /></a>
+  <a href="https://atomgit.com/shanliuling/dsh-image-gen"><img src="https://atomgit.com/shanliuling/dsh-image-gen/star/new_badge.svg" alt="AtomGit" height="40" /></a>
 </p>
 
 <p>
@@ -74,7 +76,7 @@ pnpm dsh plugin --profile web add dsh-image-gen@latest
 | 「给《咖啡店开业》这篇文章配 4 张插图，统一扁平插画风，16:9」 | 🔁 **对话批量生图**：Agent 把需求拆成 4 个 Prompt 逐张生成，一条消息收齐整组图 |
 | 「用手绘风格 #123 画一张咖啡店菜单」                          | ✨ **自动套用灵感**：Agent 先在 500+ 案例库里检索对应风格，再套用模板出图      |
 | 「把我在画布上画的草图变成正式插画」                          | ✏️ **看懂画布**：Agent 读取画布选区，把草稿变成成图                            |
-| 「把我圈出来的剑换成斧头，其他不变」                          | 🎯 **圈哪改哪**：只改你标出的局部                                              |
+| 「把我圈出来的剑换成斧头，其他不变」                          | 🎯 **圈哪改哪**：按你标出的位置修改局部                                        |
 | 「保持这个角色不变，换到雪地场景」                            | 🎭 **角色一致性**：图生图时保持同一个人物或物体，不会换成长得相似的另一个      |
 | 「同一个 Prompt，GPT 和 Gemini 各出一张对比」                 | ⚖️ **多模型对比**：并发调用多个模型，放在同一张画布上比较                      |
 | 「把这个角色做成一段挥手的 GIF 动图」                          | 🎞️ **GIF 动图**：直接生成循环动画，卡片里播放、调倍速，还能按帧写评论修改      |
@@ -126,6 +128,10 @@ pnpm dsh plugin --profile web add ./dsh-image-gen
 
 ### 2. 配置 Provider
 
+展开插件设置中的 **「各 Provider 的代理」**（默认折叠）。列表默认只显示已配置的 Provider，也可切换「未配置」或「全部」。每个 Provider 可独立选择：**继承宿主**（默认，保持原有网络行为）、**直连**（不使用 DSH 的应用层代理）、**使用代理**（填写 DSH Host 可访问的 `http://`、`https://` 或 `socks5://` 地址，如 `http://127.0.0.1:7890`）。地址不能包含用户名、密码、路径或查询参数。OpenAI 兼容 Provider 的所有中转渠道使用同一设置；对话模型的代理不受影响。保存后可用「测试连接」验证云端或 ComfyUI；订阅 Provider 的连接检查仅显示登录状态。
+
+代理用于该 Provider 的 API、任务轮询、模型列表及普通结果下载。订阅登录的浏览器页面仍使用浏览器自己的网络设置。严格下载必须直连校验；配置显式代理时，严格的 URL 下载会明确报错，不会绕过代理或降低校验。Seedream 图层拆分的图层下载同样遵守 `strictImageDownloads`：默认按普通结果下载，可走显式代理；开启后改为严格下载，不支持显式代理。
+
 重启 DSH 后，点击左侧边栏的 **「插件」** 图标打开插件面板，在 **「已安装」** 分区点击 **dsh-image-gen**，进入插件详情页即可看到「图像生成」配置表单：
 
 **插件面板 → 已安装 → dsh-image-gen**
@@ -172,7 +178,7 @@ pnpm dsh plugin --profile web add ./dsh-image-gen
 
 <br />
 
-需要更细的参数控制时，点击会话顶部的 **画廊** 入口，进入 **图库 / 工作台 / 灵感 / 收藏**。
+需要更细的参数控制时，点击会话顶部的 **画廊** 入口，进入 **图库 / 工作台 / 灵感 / 收藏**。在带全局左侧栏的 DSH 版本里，左侧栏的 **画廊** 入口也会打开同一个画廊。
 
 ---
 
@@ -206,14 +212,17 @@ pnpm dsh plugin --profile web add ./dsh-image-gen
 在无限画布上画草图、摆参考图、圈出要改的地方，然后直接用对话告诉 AI 你想要什么。**Agent 能看到画布上的内容和你当前的选区**，不需要你截图、上传或者描述位置。
 
 - **草图 → 成图**：随手画个轮廓，选中它说「画成卡通角色」。
-- **圈哪改哪**：在已有图片上用画笔圈出局部，说「把这里换成斧头」，只改圈出的部分。
+- **圈哪改哪**：在已有图片上用画笔圈出局部，说「把这里换成斧头」，Agent 会按圈出的位置修改。模型会重新生成整张图，圈外通常保持一致，但不做保证。
+- **擦除 / 局部重绘**：选中画布上的图片，点「擦除」或「局部重绘」，用红色画笔涂出要改的地方（画一个闭合的圈会自动填满内部）。擦除直接执行；局部重绘再写一句要改成什么。**涂抹范围以外的像素与原图逐字节一致**，结果原位替换，Ctrl+Z 一步回到原图，同时存入图库。需要工作台当前渠道支持图片编辑。
 - **组合参考**：把「最近生成」或图库里的图拖进画布，或点击缩略图上的「发送到画布」，多张一起选中作为参考。同一张历史图片重复导入会自动去重。
 - 每一步结果都留在画布上，随时可以从任意一版继续往下迭代。
+
+> **HTTPS 部署提示**：tldraw 5 在 HTTPS 域名（非 localhost）下按生产环境处理，必须配置有效的 tldraw License Key 才能渲染无限画布。请在插件设置页的「无限画布」区域填写自己的密钥（配置文件字段为 `tldrawLicenseKey`）；未配置时无限画布会在约 5 秒后停止渲染，控制台提示 `No tldraw license key provided!`，其他生图功能不受影响。许可证可在 [tldraw.dev](https://tldraw.dev/get-a-license/trial) 申请（提供 100 天试用）。
 
 <div align="center">
   <img src="docs/assets/readme/canvas-edit.webp" alt="在画布上圈出剑，说一句话，Agent 只把剑换成战斧" width="100%" />
   <br />
-  <sub><b>圈哪改哪</b>：圈出女剑士手里的剑，说「变成一把斧头」，Agent 先确认圈的是什么，再只改那一处。</sub>
+  <sub><b>圈哪改哪</b>：圈出女剑士手里的剑，说「变成一把斧头」，Agent 先确认圈的是什么，再按圈出的位置修改。</sub>
   <br /><br />
   <img src="docs/assets/readme/canvas-sketch.webp" alt="在画布上画火柴人草图，Agent 按草图姿势生成二次元剑士" width="100%" />
   <br />
@@ -276,10 +285,12 @@ pnpm dsh plugin --profile web add ./dsh-image-gen
 
 ### 🎛️ Studio 工作台：不用对话，自己调参数
 
-想精细控制时，打开会话顶部的 **画廊 → 工作台**，所有参数都摆在面前。
+想精细控制时，打开会话顶部或左侧栏的 **画廊 → 工作台**，所有参数都摆在面前。
 
 - **从灵感直接开工**：在灵感库里点「带入工作台」，Prompt 自动填好。
 - **参数一目了然**：Provider、模型、比例、生成质量、水印都能单独选；一次出 1–4 张候选，满意的才保存。
+- 服务商选择器默认显示已配置的服务商，可勾选「显示全部服务商」查看全部。
+- 每个服务商会记住自己的比例、分辨率、生成质量和水印选择。
 - **拿历史结果继续改**：从「最近生成」拖一张图进来，点「继续编辑（垫图）」，它就自动成为图生图的参考图（最多 5 张）。
 - 单模型 / 多模型对比一键切换。
 
@@ -378,7 +389,7 @@ pnpm dsh plugin --profile web add ./dsh-image-gen
 - **BYOK**：API Key 通过 DSH Credentials 服务保存，设置页不会回显 Key 明文。
 - **订阅登录**：订阅账号令牌经你授权登录后保存于 DSH Credentials，与 API Key 完全隔离，浏览器侧不接触令牌。
 - **云端请求**：Prompt 与本次使用的参考图会发送给所选 Provider，请遵守对应服务条款。
-- **上游图片下载**：沿用宿主已有的网络和代理配置，不额外拦截 Fake-IP、内网或回环地址。当前未提供完整的 SSRF 目标限制。
+- **上游图片下载**：普通下载使用该 Provider 的代理设置，默认继承宿主网络；不额外拦截 Fake-IP、内网或回环地址。需要校验公网目的地时可开启 `strictImageDownloads`，其适用范围见上文。
 - **本地 ComfyUI**：请求发送到用户配置的 ComfyUI 地址。
 - **工作区文件**：开启工作区保存后，对话结果会落盘；Studio 仅保存用户选中的候选图。
 - **GIF 原图**：动图结果的原始文件另存于原图保险库（`vaultEnabled` 可关闭），供卡片播放与导出，随图库删除一并清理。
@@ -413,7 +424,7 @@ dsh --profile web --dump-config
 <details>
 <summary><strong>生成图片保存在哪里？</strong></summary>
 
-开启“保存到工作区”后，对话生成结果默认保存在当前工作区的 `dsh-image-gen/` 子目录，也可以在设置中修改。Studio 候选图先留在临时画布，只有用户选中的结果才会进入图库并保存。
+开启“保存到工作区”后，对话生成结果默认保存在当前工作区的 `dsh-image-gen/` 子目录，也可以在设置中修改；兼容版本的 DSH 还可把这些文件列入回合结束时的交付卡片。Studio 候选图先留在临时画布，只有用户选中的结果才会进入图库并保存。
 
 </details>
 
@@ -423,6 +434,8 @@ dsh --profile web --dump-config
 在 Google Gemini 设置中，将“请求协议”改为“原生 generateContent”，接口地址填写中转的 API 基础地址，例如 `https://your-relay.example/v1beta`，保存后即可用于对话生图、图生图和 Studio。已有的 Interactions 完整地址也可以沿用，插件会按所选模型构建原生请求地址。
 
 配置文件对应 `googleNative: true`；默认值为 `false`，现有用户仍使用 Interactions 协议。
+
+部分中转的原生响应不返回内联 base64，而是返回 `fileData` 文件引用。插件会先下载该引用再入库，但仅支持 HTTP(S) 引用：`gs://` 等其他协议在两种下载模式下都会直接报错。开启 `strictImageDownloads` 时，该下载与其他 Provider 的结果下载一样要求公网 HTTPS，且不支持显式代理。
 
 </details>
 
@@ -434,9 +447,37 @@ dsh --profile web --dump-config
 </details>
 
 <details>
+<summary><strong>通过 HTTPS 域名访问时无限画布打不开，控制台提示 No tldraw license key provided 怎么办？</strong></summary>
+
+tldraw 5 的 SDK 在 HTTPS 非 localhost 的生产环境强制校验许可证。请在插件设置页的「无限画布」区域填写你自己的 tldraw License Key（配置文件字段为 `tldrawLicenseKey`），保存后重新打开工作台或刷新页面。该 Key 是公开字符串，会随前端下发，并按部署域名校验；请使用与当前访问域名匹配的许可证。
+
+未配置时，无限画布在 `localhost` 或开发环境中仍可用；通过 HTTPS 域名部署时会在约 5 秒后停止渲染，其他生图功能不受影响。可在 [tldraw.dev](https://tldraw.dev/get-a-license/trial) 申请 100 天试用，商业与爱好许可证见 [tldraw 定价页](https://tldraw.dev/pricing)。
+
+</details>
+
+<details>
 <summary><strong>从图库删除会删除聊天记录吗？</strong></summary>
 
 不会。删除图库记录不会修改原聊天消息。你可以额外选择是否清理工作区中的本地图片文件；文件删除通常无法恢复，请确认后操作。
+
+</details>
+
+<details>
+<summary><strong>从 GitHub 安装时，pnpm 拦截构建脚本怎么办？</strong></summary>
+
+如果报 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`，打开 DSH 提示的 profile 下的 `pnpm-workspace.yaml`，把 pnpm 输出的完整键加入 `allowBuilds` 并设为 `true`，然后重跑 GitHub 安装命令。如果换了 Git 提交后再次遇到该错误，用新输出的键。日常安装可直接使用预构建的 npm 包。
+
+</details>
+
+<details>
+<summary><strong>上传参考图后提示“当前模型不支持图片，请切换支持图片的模型”怎么办？</strong></summary>
+
+这句提示来自 DSH 宿主，不是插件：消息发出前，DSH 会检查**对话模型**能否接收图片。对话模型如果是 Kilo 这类纯文本模型，带图的消息在到达插件之前就会被拦下。插件里配置的生图模型（例如 Google One 订阅下的 Gemini 3.1 Flash Image）是另一个模型，宿主这一步不会看它。
+
+可以这样处理：
+
+1. 把对话模型换成支持图片输入的模型，生图渠道保持不变。最终出图的始终是插件里配置的生图渠道，与对话模型无关。
+2. 不想换对话模型时，把参考图放进当前工作区，不要直接上传，然后在对话里写明路径，例如「用工作区里的 ref/cat.png 当参考图，给猫戴上墨镜」。`edit_image` 会通过 `source_path` / `source_paths` 读取工作区文件，不经过对话模型的图片检查。
 
 </details>
 

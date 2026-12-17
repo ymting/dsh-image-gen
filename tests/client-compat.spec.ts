@@ -37,6 +37,25 @@ it('connects a late uiSession service and cleans up both session subscriptions o
   expect(sources.s1.listeners.size).toBe(0)
 })
 
+it('registers the session panel activity and icon only with the optional DSH 0.3 service', async () => {
+  const h = clientHarness({ connection: {}, remote: { credentials: { describe: vi.fn(), set: vi.fn() } } })
+  const list = snapshotStore({ current: 's1' })
+  h.ctx.provide('sessions', { list, binding: vi.fn(() => undefined) })
+  const fiber = h.ctx.plugin(plugin)
+  await fiber.await()
+  const disposeActivity = vi.fn()
+  const register = vi.fn(() => disposeActivity)
+  h.ctx.provide('sessionPanelActivities', { register })
+  await vi.waitFor(() => expect(register).toHaveBeenCalledOnce())
+  expect(register.mock.calls[0]?.[0]).toMatchObject({ id: 'dsh-image-gen', order: 350 })
+  const injection = h.slotInjections.find(candidate => candidate.name === 'conversation.session.panel.activity.icon')
+  expect(injection).toBeDefined()
+  injection?.factory()
+  expect(h.slotRegistrations.some(({ options }) => options.name === 'conversation.session.panel.activity.icon' && options.key === 'dsh-image-gen')).toBe(true)
+  await fiber.dispose()
+  expect(disposeActivity).toHaveBeenCalledOnce()
+})
+
 const imageResultNodeShape = expect.objectContaining({
   kind: IMAGE_RESULT_NODE_KIND,
   target: 'chat',
@@ -385,6 +404,50 @@ describe('DSH client compatibility', () => {
     expect(harness.injectedCredentials()).toBe(degraded)
     await expect(degraded.describe(['GEMINI_API_KEY'])).resolves.toEqual({ ok: false })
     expect(credentials.describe).toHaveBeenCalledWith(['GEMINI_API_KEY'])
+
+    await fiber.dispose()
+  })
+
+  it('registers the gallery as a global left-sidebar panel', async () => {
+    const harness = clientHarness({ connection: {}, remote: { credentials: { describe: vi.fn(), set: vi.fn() } } })
+    const fiber = harness.ctx.plugin(plugin)
+    await fiber.await()
+
+    expect(harness.registrations.has('main')).toBe(true)
+    expect(harness.registrations.has('sidebar.panellist')).toBe(true)
+    harness.registrations.get('main')?.()
+    harness.registrations.get('sidebar.panellist')?.()
+
+    const main = harness.slotRegistrations.find(({ options }) => options.name === 'main' && options.key === 'image-gen')
+    expect(main).toBeDefined()
+    expect((main?.options.inject as () => unknown)()).toMatchObject({ inSidebar: false, defaultTab: 'gallery' })
+
+    const panel = harness.slotRegistrations.find(({ options }) => options.name === 'sidebar.panellist' && options.id === 'image-gen')
+    expect(panel?.options).toMatchObject({ order: 15 })
+    expect((panel?.options.label as () => string)()).toBe('画廊')
+
+    await fiber.dispose()
+  })
+
+  it('puts the studio shortcut beside the model select only when the host has a right sidebar', async () => {
+    const harness = clientHarness({ connection: {}, remote: { credentials: { describe: vi.fn(), set: vi.fn() } } })
+    const fiber = harness.ctx.plugin(plugin)
+    await fiber.await()
+    const shortcut = () => harness.slotInjections.filter(injection => injection.name === 'conversation.input.right')
+      .flatMap(injection => { injection.factory(); return harness.slotRegistrations.filter(({ options }) => options.id === 'image-studio') })
+    expect(shortcut()).toHaveLength(0)
+    expect(harness.slotInjections.some(injection => injection.name === 'conversation.input.left')).toBe(false)
+
+    harness.ctx.provide('sidebarRight', { openTab: vi.fn(), close: vi.fn(), active: vi.fn() })
+    await vi.waitFor(() => expect(shortcut().length).toBeGreaterThan(0))
+    const [registration] = shortcut()
+    const pill = harness.slotRegistrations.find(({ options }) => options.id === 'image-provider')
+    expect(registration?.options).toMatchObject({ name: 'conversation.input.right', order: 20 })
+    expect(Number(registration?.options.order)).toBeGreaterThan(Number(pill?.options.order))
+    const face = (registration?.options.inject as () => { scope?: unknown })()
+    expect(face).toMatchObject({ studioTab: { id: 'dsh-image-gen/studio', kind: 'dsh-image-gen-studio' } })
+    // Same settings scope as the pill, so one toggle shows or hides both.
+    expect(face.scope).toBe((pill?.options.inject as () => { scope?: unknown })().scope)
 
     await fiber.dispose()
   })

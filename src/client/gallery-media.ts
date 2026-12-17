@@ -69,8 +69,8 @@ export function deleteVaultOriginals(deleteKeys: string[], remainingKeys: string
 export type GalleryRecord = Parameters<typeof saveGalleryItem>[0]
 
 /**
- * Persist a gallery record and, when it carries an animated original, claim
- * that original for this browser profile at once. Every profile that renders
+ * Persist a gallery record and, when it carries an original, claim it for
+ * this browser profile at once. Every profile that renders
  * the card writes the record; without an immediate claim another profile
  * could delete the file first and leave this one syncing a dangling key (410)
  * until the record is removed. A deleted (tombstoned) record is neither
@@ -167,6 +167,12 @@ export function galleryDownloadName(item: GalleryItem, blob: Blob): string {
   return `dsh-${item.provider}-${item.id}.${extensionFor(blob.type || item.attachment.mediaType)}`
 }
 
+function zipEntryName(item: GalleryItem): string {
+  const importedName = item.provider === 'import' ? item.attachment.name : undefined
+  if (typeof importedName === 'string' && importedName.length > 0) return importedName
+  return `dsh-${item.provider}-${item.id.slice(0, 8)}.${extensionFor(item.original?.mediaType ?? item.attachment.mediaType)}`
+}
+
 /**
  * Ask the host to stream the archive through a hidden form post.
  * A real form navigation would replace the SPA, so the response lands in an
@@ -174,7 +180,7 @@ export function galleryDownloadName(item: GalleryItem, blob: Blob): string {
  */
 export function postZipDownload(items: GalleryItem[], token: string): void {
   const payload = items.map(item => ({
-    name: `dsh-${item.provider}-${item.id.slice(0, 8)}.${extensionFor(item.original?.mediaType ?? item.attachment.mediaType)}`,
+    name: zipEntryName(item),
     attachment: {
       attachmentId: item.attachment.attachmentId,
       mediaType: item.attachment.mediaType,

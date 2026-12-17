@@ -15,59 +15,62 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   })
 }
 
-/** Copy an image Blob to the OS clipboard, converting to PNG if required by the browser. */
-export async function copyImageBlob(blob: Blob): Promise<boolean> {
-  try {
-    if (blob.type === 'image/png') {
-      await navigator.clipboard.write([
-        new ClipboardItem({ 'image/png': blob }),
-      ])
-      return true
-    }
+async function blobAsPng(blob: Blob): Promise<Blob> {
+  if (blob.type === 'image/png') return blob
 
-    if (typeof createImageBitmap === 'function') {
-      const bitmap = await createImageBitmap(blob)
-      try {
-        const canvas = document.createElement('canvas')
-        canvas.width = bitmap.width
-        canvas.height = bitmap.height
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return false
-        ctx.drawImage(bitmap, 0, 0)
-        const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-        if (!pngBlob) return false
-        await navigator.clipboard.write([
-          new ClipboardItem({ 'image/png': pngBlob }),
-        ])
-        return true
-      } finally {
-        bitmap.close()
-      }
-    }
-
-    const img = new Image()
-    const url = URL.createObjectURL(blob)
+  if (typeof createImageBitmap === 'function') {
+    const bitmap = await createImageBitmap(blob)
     try {
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve()
-        img.onerror = () => reject(new Error('Image decode failed'))
-        img.src = url
-      })
       const canvas = document.createElement('canvas')
-      canvas.width = img.naturalWidth
-      canvas.height = img.naturalHeight
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
       const ctx = canvas.getContext('2d')
-      if (!ctx) return false
-      ctx.drawImage(img, 0, 0)
+      if (!ctx) throw new Error('Canvas 2D is unavailable')
+      ctx.drawImage(bitmap, 0, 0)
       const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-      if (!pngBlob) return false
-      await navigator.clipboard.write([
-        new ClipboardItem({ 'image/png': pngBlob }),
-      ])
-      return true
+      if (!pngBlob) throw new Error('PNG conversion failed')
+      return pngBlob
     } finally {
-      URL.revokeObjectURL(url)
+      bitmap.close()
     }
+  }
+
+  const img = new Image()
+  const url = URL.createObjectURL(blob)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve()
+      img.onerror = () => reject(new Error('Image decode failed'))
+      img.src = url
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = img.naturalWidth
+    canvas.height = img.naturalHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('Canvas 2D is unavailable')
+    ctx.drawImage(img, 0, 0)
+    const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!pngBlob) throw new Error('PNG conversion failed')
+    return pngBlob
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+/**
+ * Copy an image Blob to the OS clipboard, converting to PNG if required by the browser.
+ * A promise-valued source lets callers invoke clipboard.write inside transient user activation;
+ * the asynchronous fetch and conversion then resolve through the ClipboardItem.
+ */
+export async function copyImageBlob(source: Blob | Promise<Blob>): Promise<boolean> {
+  try {
+    const png = Promise.resolve(source).then(blobAsPng)
+    // A clipboard API that throws during setup never consumes png; its rejection is reported by the catch below.
+    png.catch(() => undefined)
+    await navigator.clipboard.write([
+      new ClipboardItem({ 'image/png': png }),
+    ])
+    return true
   } catch {
     return false
   }
@@ -150,7 +153,7 @@ export function createZipBlob(files: ZipFileInput[]): Blob {
     const lv = new DataView(localHeader.buffer)
     lv.setUint32(0, 0x04034b50, true) // signature
     lv.setUint16(4, 20, true)         // version needed: 2.0
-    lv.setUint16(6, 0, true)          // flags
+    lv.setUint16(6, 0x0800, true)     // UTF-8 filename flag
     lv.setUint16(8, 0, true)          // compression: 0 (Store)
     lv.setUint16(10, 0, true)         // time
     lv.setUint16(12, 0, true)         // date
@@ -168,7 +171,7 @@ export function createZipBlob(files: ZipFileInput[]): Blob {
     cv.setUint32(0, 0x02014b50, true) // signature
     cv.setUint16(4, 20, true)         // version made by: 2.0
     cv.setUint16(6, 20, true)         // version needed: 2.0
-    cv.setUint16(8, 0, true)          // flags
+    cv.setUint16(8, 0x0800, true)     // UTF-8 filename flag
     cv.setUint16(10, 0, true)         // compression: 0 (Store)
     cv.setUint16(12, 0, true)         // time
     cv.setUint16(14, 0, true)         // date

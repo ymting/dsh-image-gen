@@ -1,8 +1,13 @@
 /** Values shared by the Host and browser Bundle faces. */
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 
+function pluginRoute(route: string): string {
+  const path = 'plugins/dsh-image-gen/' + route
+  return typeof document === 'undefined' ? '/' + path : new URL(path, document.baseURI).pathname
+}
+
 /** Browser route used by the generated-image card. */
-export const IMAGE_ROUTE = '/plugins/dsh-image-gen/image'
+export const IMAGE_ROUTE = pluginRoute('image')
 
 /** Encode a durable image reference for the cacheable GET form of IMAGE_ROUTE. */
 export function encodeImageRef(ref: ImageAttachmentRef): string {
@@ -49,41 +54,41 @@ export function vaultUrlFor(key: string, mediaType?: string): string {
   return mediaType === undefined ? base : base + '&mediaType=' + encodeURIComponent(mediaType)
 }
 /** Browser route that uploads user-picked images as DSH attachments. */
-export const IMPORT_ROUTE = '/plugins/dsh-image-gen/import'
+export const IMPORT_ROUTE = pluginRoute('import')
 /** Browser route used for deleting generated images and workspace files. */
-export const DELETE_ROUTE = '/plugins/dsh-image-gen/delete'
+export const DELETE_ROUTE = pluginRoute('delete')
 /** Same-origin route used by the browser image workbench. */
-export const STUDIO_ROUTE = '/plugins/dsh-image-gen/studio'
+export const STUDIO_ROUTE = pluginRoute('studio')
 /** Same-origin route for built-in prompt inspiration metadata and images. */
-export const INSPIRATION_ROUTE = '/plugins/dsh-image-gen/inspiration'
+export const INSPIRATION_ROUTE = pluginRoute('inspiration')
 /** Browser route used for saving generated images to workspace on demand. */
-export const SAVE_WORKSPACE_ROUTE = '/plugins/dsh-image-gen/save-workspace'
+export const SAVE_WORKSPACE_ROUTE = pluginRoute('save-workspace')
 /** Browser route that streams a ZIP export of the selected gallery images. */
-export const ZIP_ROUTE = '/plugins/dsh-image-gen/zip'
+export const ZIP_ROUTE = pluginRoute('zip')
 /** Browser route that serves host-rendered gallery thumbnails. */
-export const THUMB_ROUTE = '/plugins/dsh-image-gen/thumb'
-export const PREVIEW_ROUTE = '/plugins/dsh-image-gen/preview'
-export const VAULT_ROUTE = '/plugins/dsh-image-gen/vault'
-export const VAULT_REFS_ROUTE = '/plugins/dsh-image-gen/vault-refs'
-export const VAULT_DELETE_ROUTE = '/plugins/dsh-image-gen/vault-delete'
-export const ZIP_PROGRESS_ROUTE = '/plugins/dsh-image-gen/zip/progress'
-export const ZIP_CANCEL_ROUTE = '/plugins/dsh-image-gen/zip/cancel'
-export const STORAGE_STATS_ROUTE = '/plugins/dsh-image-gen/storage-stats'
+export const THUMB_ROUTE = pluginRoute('thumb')
+export const PREVIEW_ROUTE = pluginRoute('preview')
+export const VAULT_ROUTE = pluginRoute('vault')
+export const VAULT_REFS_ROUTE = pluginRoute('vault-refs')
+export const VAULT_DELETE_ROUTE = pluginRoute('vault-delete')
+export const ZIP_PROGRESS_ROUTE = pluginRoute('zip/progress')
+export const ZIP_CANCEL_ROUTE = pluginRoute('zip/cancel')
+export const STORAGE_STATS_ROUTE = pluginRoute('storage-stats')
 /** Browser route the settings card probes provider connectivity through. */
-export const TEST_CONNECTION_ROUTE = '/plugins/dsh-image-gen/test'
+export const TEST_CONNECTION_ROUTE = pluginRoute('test')
 /** Non-secret settings capability probe, available even when the host cannot serve a form. */
-export const SETTINGS_HEALTH_ROUTE = '/plugins/dsh-image-gen/settings-health'
+export const SETTINGS_HEALTH_ROUTE = pluginRoute('settings-health')
 
 export interface SettingsHealth {
   settings: 'unavailable' | 'legacy' | 'live'
   liveSchema: boolean
 }
 /** Browser route the workbench infinite canvas pushes live state through. */
-export const CANVAS_STATE_ROUTE = '/plugins/dsh-image-gen/canvas-state'
+export const CANVAS_STATE_ROUTE = pluginRoute('canvas-state')
 /** Upload a selected canvas original to the host attachment store. */
-export const CANVAS_ASSET_ROUTE = '/plugins/dsh-image-gen/canvas-asset'
-export const SUBSCRIPTION_LOGIN_ROUTE = '/plugins/dsh-image-gen/subscription-login'
-export const SUBSCRIPTION_STATUS_ROUTE = '/plugins/dsh-image-gen/subscription-status'
+export const CANVAS_ASSET_ROUTE = pluginRoute('canvas-asset')
+export const SUBSCRIPTION_LOGIN_ROUTE = pluginRoute('subscription-login')
+export const SUBSCRIPTION_STATUS_ROUTE = pluginRoute('subscription-status')
 
 /** Coarse model-facing kind of one shape on the workbench infinite canvas. */
 export type CanvasNodeKind = 'image' | 'draw' | 'text' | 'note' | 'geo' | 'arrow' | 'frame' | 'other'
@@ -238,11 +243,13 @@ export interface OpenAICompatChannel {
   model: string
   models?: string[]
   editModel?: string
+  supportsGif?: boolean
   quality?: string
   qualityOptions?: string[]
   extraBody?: Record<string, unknown>
   editSizeMode?: 'auto' | 'selected'
-  editFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson'
+  /** `modelscopeAsync` also switches generation to the async task flow (#140). */
+  editFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync'
   editExtra?: Record<string, unknown>
   sizes?: Record<string, Record<string, string>>
   /**
@@ -259,12 +266,13 @@ export interface OpenAICompatChannelSource {
   openaiCompatBaseURL?: string
   openaiCompatModel?: string
   openaiCompatModels?: readonly string[]
+  openaiCompatSupportsGif?: boolean
   openaiCompatEditModel?: string
   openaiCompatQuality?: string
   openaiCompatQualityOptions?: readonly string[]
   openaiCompatExtraBody?: Record<string, unknown>
   openaiCompatEditSizeMode?: 'auto' | 'selected'
-  openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson'
+  openaiCompatEditFormat?: 'multipart' | 'jsonImageUrlArray' | 'formReferenceImages' | 'siliconflowJson' | 'modelscopeAsync'
   openaiCompatEditExtra?: Record<string, unknown>
   openaiCompatSizes?: Record<string, Record<string, string>>
   openaiCompatChannels?: readonly OpenAICompatChannel[]
@@ -288,6 +296,7 @@ export function resolveOpenAICompatChannels(source: OpenAICompatChannelSource): 
     baseURL: source.openaiCompatBaseURL ?? '',
     model: source.openaiCompatModel ?? '',
     models: [...source.openaiCompatModels ?? []],
+    ...(source.openaiCompatSupportsGif ? { supportsGif: true } : {}),
     editModel: source.openaiCompatEditModel ?? '',
     quality: source.openaiCompatQuality ?? '',
     qualityOptions: [...source.openaiCompatQualityOptions ?? []],
@@ -311,6 +320,7 @@ export function resolveOpenAICompatChannels(source: OpenAICompatChannelSource): 
       baseURL: typeof entry.baseURL === 'string' ? entry.baseURL : '',
       model: typeof entry.model === 'string' ? entry.model : '',
       models: Array.isArray(entry.models) ? entry.models.filter((model): model is string => typeof model === 'string') : [],
+      ...(entry.supportsGif === true ? { supportsGif: true } : {}),
       editModel: typeof entry.editModel === 'string' ? entry.editModel : '',
       quality: typeof entry.quality === 'string' ? entry.quality : '',
       qualityOptions: Array.isArray(entry.qualityOptions) ? entry.qualityOptions.filter((quality): quality is string => typeof quality === 'string') : [],
@@ -436,6 +446,27 @@ export const PROVIDER_DISPLAY_NAMES: Record<ImageProvider, string> = {
   'google-sub': 'Google 订阅',
 }
 
+/** English provider names for English UI and English messages. */
+export const PROVIDER_ENGLISH_NAMES: Record<ImageProvider, string> = {
+  google: 'Google Gemini',
+  openai: 'OpenAI',
+  'openai-compat': 'OpenAI Compatible',
+  seedream: 'Seedream',
+  dashscope: 'DashScope',
+  xai: 'xAI Grok',
+  zhipu: 'Zhipu GLM',
+  comfyui: 'ComfyUI',
+  'chatgpt-sub': 'ChatGPT Subscription',
+  'grok-sub': 'Grok Subscription',
+  'google-sub': 'Google Subscription',
+}
+
+/** Default channel names are generated in Chinese; show them in the UI language. Names the user typed pass through. */
+export function localizeChannelLabel(label: string, lang: 'zh' | 'en'): string {
+  const match = lang === 'en' ? /^OpenAI 兼容(?: (\d+))?$/.exec(label) : null
+  return match === null ? label : PROVIDER_ENGLISH_NAMES['openai-compat'] + (match[1] === undefined ? '' : ' ' + match[1])
+}
+
 /** Display names for the subscription providers, separate from the BYOK table. */
 export const SUBSCRIPTION_PROVIDER_DISPLAY_NAMES: Record<SubscriptionProvider, string> = {
   'chatgpt-sub': 'ChatGPT 订阅',
@@ -466,6 +497,8 @@ export interface StudioProviderProfile {
   model: string
   /** Separate configured edit model; absent preserves the generation model. */
   editModel?: string
+  supportsGif?: boolean
+  supportsGifEditing?: boolean
   /** Selectable generation models; absent means the single default model. */
   modelOptions?: StudioOption[]
   configured: boolean
@@ -519,6 +552,8 @@ export interface StudioConfigResponse {
   modelDiscoveryPending?: boolean
   workspaceRoot?: string | undefined
   workspaces?: StudioWorkspaceInfo[] | undefined
+  /** Public tldraw SDK license key for the infinite canvas; absent when unset. */
+  tldrawLicenseKey?: string | undefined
 }
 
 /** A browser-uploaded reference image used for one editing request. */
@@ -567,6 +602,7 @@ export interface StudioGenerateRequest {
 
 /** One individual generated image item in a workbench batch. */
 export interface StudioGeneratedItem {
+  gifReturnedStill?: boolean
   attachment: ImageAttachmentRef
   output: string
   savedTo?: string | undefined
@@ -619,35 +655,39 @@ export interface ArkOutputOptions {
   outputFormat?: ArkOutputFormat
   /** `watermark`. Ark defaults to `true`, which bakes an "AI generated" mark into the image. */
   watermark?: boolean
-  /** `background`. Ark defaults to `opaque`. */
+  /** `background`. Ark defaults to `opaque`, or `auto` on Seedream 5.5. */
   background?: ArkBackgroundMode
 }
 
 /**
  * Map the Ark output controls onto request-body fields.
  *
- * `background` is opt-in per call site because Ark restricts `transparent` to
- * image-to-image with a single alpha-bearing reference and rejects the whole
- * request otherwise:
+ * `background` is opt-in per call site because text-to-image transparency
+ * depends on the model. Seedream 5.5 accepts it; 5.0 pro / flash restrict
+ * `transparent` to image-to-image with a single alpha-bearing reference and
+ * reject the whole request otherwise:
  *
  *   text-to-image + transparent → 400 InvalidParameter
  *     "transparent background requires exactly one input image"
  *
- * So the generation endpoint must never carry it, and that caller passes
- * `{ background: false }`. `background: opaque` is never emitted anywhere: it
- * is already Ark's default, so sending it would change nothing while adding a
- * field only the edit path can act on.
+ * The generation caller enables it via `seedreamGeneratesTransparent`.
+ * Seedream 5.5 needs an explicit opaque selection because Ark defaults to auto.
  */
 export function arkOutputBody(
   options: ArkOutputOptions | undefined,
-  { background = true }: { background?: boolean } = {},
+  { background = true, explicitOpaque = false }: { background?: boolean; explicitOpaque?: boolean } = {},
 ): Record<string, unknown> {
   if (options === undefined) return {}
   const body: Record<string, unknown> = {}
   if (options.outputFormat !== undefined) body.output_format = options.outputFormat
   if (options.watermark !== undefined) body.watermark = options.watermark
-  if (background && options.background === 'transparent') body.background = 'transparent'
+  if (background && (options.background === 'transparent' || (explicitOpaque && options.background === 'opaque'))) body.background = options.background
   return body
+}
+
+/** Whether text-to-image accepts `background: transparent`: Seedream 5.5 only. */
+export function seedreamGeneratesTransparent(model: string): boolean {
+  return /seedream-5-5(?:-\d+)?$/.test(model)
 }
 
 /** Default model names. */
@@ -673,6 +713,17 @@ export function currentSeedreamModel(model: string | undefined): string {
   return RETIRED_SEEDREAM_MODELS[trimmed] ?? trimmed
 }
 export const DEFAULT_DASHSCOPE_MODEL = 'qwen-image-3.0'
+
+/** Model families documented for DashScope's native multimodal image endpoint. */
+export function isDashScopeImageModel(model: string): boolean {
+  return /^(?:qwen-image|wan2\.7-image)(?:$|-)/i.test(model)
+}
+
+/** Wan 2.7 uses the same endpoint as Qwen Image with a higher minimum pixel count. */
+export function isDashScopeWan27ImageModel(model: string): boolean {
+  return /^wan2\.7-image(?:$|-)/i.test(model)
+}
+
 export const DEFAULT_XAI_MODEL = 'grok-imagine-image-2.0'
 export const DEFAULT_ZHIPU_MODEL = 'glm-image'
 

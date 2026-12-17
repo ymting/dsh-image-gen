@@ -1,16 +1,17 @@
 /** Volcengine Ark Seedream image-editing adapter. */
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
+import { assertStrictDownloadTransport, type WithProviderTransport } from './provider-transport.js'
 import { downloadPublicImage } from './public-image-download.js'
 import type { GeneratedCompatibleImage } from './openai-compatible.js'
 import { guardedFetch, readResponseBody } from './fetch-diagnostics.js'
 import { redactSecrets } from './redact.js'
 import { detectImageMediaType } from './reference-image.js'
-import { arkOutputBody, type ArkOutputOptions } from './shared.js'
+import { arkOutputBody, seedreamGeneratesTransparent, type ArkOutputOptions } from './shared.js'
 
 const ERROR_LIMIT = 4096
 
 /** Edit one image through Ark ImageGenerations using a data-URL reference. */
-export async function editSeedreamImage(input: {
+export async function editSeedreamImage(input: WithProviderTransport & {
   apiKey: string
   baseURL: string
   model: string
@@ -21,26 +22,40 @@ export async function editSeedreamImage(input: {
   strictImageDownloads?: boolean
   signal: AbortSignal
   /**
-   * Ark output controls. The edit path is the only one Ark lets request a
-   * transparent background, and it requires every reference image to carry an
-   * alpha channel — see `arkOutputBody`.
+   * Ark output controls. Before Seedream 5.5 the edit path is the only one Ark
+   * lets request a transparent background, and it requires every reference
+   * image to carry an alpha channel — see `arkOutputBody`.
    */
   arkOptions?: ArkOutputOptions
+  /** Called once when Ark rejects a transparent edit and the request is retried without `background`. */
+  onTransparentBackgroundDropped?: () => void
 }): Promise<GeneratedCompatibleImage> {
-  const response = await guardedFetch('seedream image editing', input.signal, () => fetch(imageEndpoint(input.baseURL), {
+  // No entry assertion: the edit request asks for `b64_json`, so an inline
+  // result never touches the URL downloader. The strict guard lives in
+  // `downloadImage`, where a URL fallback under a proxied transport is
+  // rejected instead of bypassing the pinned downloader (#180 review).
+  const body: Record<string, unknown> = {
+    model: input.model,
+    prompt: input.prompt,
+    image: input.sourceImages.map(toDataUrl),
+    ...(input.size === undefined || input.size.length === 0 ? {} : { size: input.size }),
+    ...arkOutputBody(input.arkOptions, { explicitOpaque: seedreamGeneratesTransparent(input.model) }),
+    response_format: 'b64_json',
+  }
+  const post = (requestBody: Record<string, unknown>) => guardedFetch('seedream image editing', input.signal, () => (input.transport?.fetch ?? fetch)(imageEndpoint(input.baseURL), {
     method: 'POST', redirect: 'error', signal: input.signal,
     headers: { authorization: `Bearer ${input.apiKey}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: input.model,
-      prompt: input.prompt,
-      image: input.sourceImages.map(toDataUrl),
-      ...(input.size === undefined || input.size.length === 0 ? {} : { size: input.size }),
-      ...arkOutputBody(input.arkOptions),
-      response_format: 'b64_json',
-    }),
+    body: JSON.stringify(requestBody),
   }), input.apiKey)
-
-  const text = await readBoundedText(response, Math.ceil(input.maxBytes * 1.4) + ERROR_LIMIT)
+  let response = await post(body)
+  let text = await readBoundedText(response, Math.ceil(input.maxBytes * 1.4) + ERROR_LIMIT)
+  if (!response.ok && body.background === 'transparent' && response.status === 400 && /transparent background/i.test(text)) {
+    input.onTransparentBackgroundDropped?.()
+    const retryBody = { ...body }
+    delete retryBody.background
+    response = await post(retryBody)
+    text = await readBoundedText(response, Math.ceil(input.maxBytes * 1.4) + ERROR_LIMIT)
+  }
   if (!response.ok) throw new Error(`seedream image editing failed (${response.status}): ${redactSecrets(text, input.apiKey).slice(0, ERROR_LIMIT)}`)
   let payload: unknown
   try { payload = JSON.parse(text) } catch { throw new Error('seedream image editing returned invalid JSON') }
@@ -56,11 +71,11 @@ export async function editSeedreamImage(input: {
   return downloadImage(image.url, input)
 }
 
-function imageEndpoint(baseURL: string): string {
+export function imageEndpoint(baseURL: string): string {
   try { return new URL('images/generations', baseURL.endsWith('/') ? baseURL : `${baseURL}/`).toString() } catch { throw new Error('Seedream image endpoint must be an absolute URL') }
 }
 
-function toDataUrl(image: { data: Uint8Array; mediaType: ImageMediaType }): string {
+export function toDataUrl(image: { data: Uint8Array; mediaType: ImageMediaType }): string {
   return `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`
 }
 
@@ -83,15 +98,16 @@ function firstImage(value: unknown): { b64_json?: string; url?: string; mime_typ
       : undefined
 }
 
-async function downloadImage(url: string | undefined, input: { maxBytes: number; signal: AbortSignal; apiKey: string; strictImageDownloads?: boolean }): Promise<GeneratedCompatibleImage> {
+async function downloadImage(url: string | undefined, input: WithProviderTransport & { maxBytes: number; signal: AbortSignal; apiKey: string; strictImageDownloads?: boolean }): Promise<GeneratedCompatibleImage> {
   if (url === undefined) throw new Error('seedream image editing returned no image data')
   if (input.strictImageDownloads === true) {
+    assertStrictDownloadTransport(input.transport)
     const { data, contentType } = await downloadPublicImage(url, input)
     const mediaType = imageMediaType(contentType)
     if (mediaType === undefined) throw new Error('seedream image download returned unsupported content type')
     return { data, mediaType }
   }
-  const response = await guardedFetch('seedream image download', input.signal, () => fetch(url, { redirect: 'follow', signal: input.signal }), input.apiKey)
+  const response = await guardedFetch('seedream image download', input.signal, () => (input.transport?.fetch ?? fetch)(url, { redirect: 'follow', signal: input.signal }), input.apiKey)
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
     throw new Error(`seedream image download failed (${response.status})`)
@@ -117,9 +133,9 @@ function imageMediaType(value: string | null | undefined): ImageMediaType | unde
   return mediaType === 'image/png' || mediaType === 'image/jpeg' || mediaType === 'image/webp' || mediaType === 'image/gif' ? mediaType : undefined
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string> { return new TextDecoder().decode(await readBoundedBytes(response, maxBytes)) }
+export async function readBoundedText(response: Response, maxBytes: number): Promise<string> { return new TextDecoder().decode(await readBoundedBytes(response, maxBytes)) }
 
-async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+export async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
   if (response.body === null) return new Uint8Array()
   const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let bytes = 0
   try { for (;;) { const next = await readResponseBody(response, () => reader.read()); if (next.done) break; bytes += next.value.byteLength; if (bytes > maxBytes) throw new Error(`Image response exceeded the ${String(maxBytes)} byte limit`); chunks.push(next.value) } } catch (error) { await reader.cancel().catch(() => undefined); throw error } finally { reader.releaseLock() }

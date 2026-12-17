@@ -131,9 +131,10 @@ describe('openai-compat provider', () => {
     })
   })
 
-  it('fails loudly when the compat row is not fully configured', () => {
+  it('requires a base URL but allows an empty model (server-side default)', () => {
     expect(() => resolveProvider({ provider: 'openai-compat' })).toThrow('base URL')
-    expect(() => resolveProvider({ provider: 'openai-compat', openaiCompatBaseURL: 'https://relay.example.com/v1' })).toThrow('model name')
+    expect(resolveProvider({ provider: 'openai-compat', openaiCompatBaseURL: 'https://relay.example.com/v1' }))
+      .toMatchObject({ provider: 'openai-compat', model: '' })
   })
 
   it('routes per-call model overrides to the compat field', () => {
@@ -188,6 +189,28 @@ describe('openai-compat provider', () => {
     expect(config.openaiCompatModel).toBe('legacy-model')
     expect(resolveOpenAICompatChannel({ ...config, openaiCompatActiveChannel: 'relay-b' }).id).toBe('relay-b')
     expect(() => resolveOpenAICompatChannel(config, 'missing')).toThrow('Unknown OpenAI-compatible channel')
+  })
+
+  it('passes the ModelScope async edit format through channels and resolveProvider (#140)', () => {
+    const config: Config = {
+      provider: 'openai-compat',
+      openaiCompatBaseURL: 'https://api-inference.modelscope.cn/v1',
+      openaiCompatModel: 'MiniMax/MiniMax-H3-Image',
+      openaiCompatEditFormat: 'modelscopeAsync',
+    }
+    expect(resolveProvider(config)).toMatchObject({ provider: 'openai-compat', model: 'MiniMax/MiniMax-H3-Image', editFormat: 'modelscopeAsync' })
+    const channelConfig: Config = {
+      provider: 'openai-compat',
+      openaiCompatChannels: [{
+        id: 'modelscope', label: 'ModelScope', keyRef: '', baseURL: 'https://api-inference.modelscope.cn/v1',
+        model: 'MiniMax/MiniMax-H3-Image', editFormat: 'modelscopeAsync',
+      }],
+    }
+    const scoped = withOpenAICompatChannel(channelConfig, 'modelscope')
+    expect(scoped.openaiCompatEditFormat).toBe('modelscopeAsync')
+    expect(resolveProvider(scoped)).toMatchObject({ baseURL: 'https://api-inference.modelscope.cn/v1', editFormat: 'modelscopeAsync' })
+    // Unrelated channels keep the standard multipart default.
+    expect(resolveProvider({ provider: 'openai-compat', openaiCompatBaseURL: 'https://relay.example/v1', openaiCompatModel: 'm' }).editFormat).toBe('multipart')
   })
 })
 
@@ -409,6 +432,13 @@ describe('Config Schema validation', () => {
     const enabled = Config({ showProviderPill: true })
     expect(enabled.showProviderPill).toHaveProperty('get')
     expect(unwrap(enabled).showProviderPill).toBe(true)
+  })
+
+  it('exposes the optional tldraw license key as a live settings field', () => {
+    expect(unwrap(Config({})).tldrawLicenseKey).toBe('')
+    const configured = Config({ tldrawLicenseKey: 'tldraw-abc123' })
+    expect(configured.tldrawLicenseKey).toHaveProperty('get')
+    expect(unwrap(configured).tldrawLicenseKey).toBe('tldraw-abc123')
   })
 
   it('validates provider: dashscope without rejection', () => {

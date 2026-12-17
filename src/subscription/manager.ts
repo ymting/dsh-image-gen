@@ -52,7 +52,7 @@ import {
   antigravityResolveProjectContext,
   type AntigravityProjectContext,
 } from './vendors/antigravity.js'
-import { SUBSCRIPTION_PROVIDER_DISPLAY_NAMES, type SubscriptionProvider } from '../shared.js'
+import { PROVIDER_ENGLISH_NAMES, SUBSCRIPTION_PROVIDER_DISPLAY_NAMES, type SubscriptionProvider } from '../shared.js'
 import { xaiToolParameters } from '../xai-params.js'
 import { redactSecrets } from '../redact.js'
 
@@ -109,19 +109,41 @@ export interface LoginOutcome {
  * locks; nothing here is persisted except the blobs themselves.
  */
 /** Provider names by vendor for login-result pages and errors. */
-function providerNameOf(vendor: SubscriptionVendor): string {
-  return SUBSCRIPTION_PROVIDER_DISPLAY_NAMES[vendor === 'codex' ? 'chatgpt-sub' : vendor === 'antigravity' ? 'google-sub' : 'grok-sub']
+function providerNameOf(vendor: SubscriptionVendor, lang: 'zh' | 'en' = 'zh'): string {
+  const provider: SubscriptionProvider = vendor === 'codex' ? 'chatgpt-sub' : vendor === 'antigravity' ? 'google-sub' : 'grok-sub'
+  return lang === 'en' ? PROVIDER_ENGLISH_NAMES[provider] : SUBSCRIPTION_PROVIDER_DISPLAY_NAMES[provider]
+}
+
+/** One in-flight loopback. Aborted when a newer login for that vendor starts, or when the plugin unloads. */
+interface LoginSession {
+  state: string
+  controller: AbortController
+  done: Promise<{ ok: true }>
 }
 
 export class SubscriptionManager {
   private readonly pending = new Map<string, { vendor: SubscriptionVendor; pkce: Pkce }>()
+  private readonly sessions = new Map<SubscriptionVendor, LoginSession>()
+  /** Per-vendor queue so two beginLogin calls cannot both bind before either is tracked. */
+  private readonly loginTails = new Map<SubscriptionVendor, Promise<{ url: string }>>()
+  /** Plugin unload aborts every session. Terminal: a disabled instance must not bind again. */
+  private readonly unload = new AbortController()
   private readonly refreshLocks = new Map<SubscriptionVendor, Promise<SubscriptionBlob>>()
   /** Cheap in-memory expiry cache so badges do not hit credentials on read. */
   private readonly blobCache = new Map<SubscriptionVendor, SubscriptionBlob>()
   /** Antigravity needs a per-account project id on every generation call. */
   private readonly projectCache = new Map<string, AntigravityProjectContext>()
 
-  constructor(private readonly ctx: Context) {}
+  constructor(
+    private readonly ctx: Context,
+    private readonly fetchForProvider?: (provider: SubscriptionProvider) => typeof fetch,
+  ) {}
+
+  /** Resolve at call time so global fetch mocks remain effective by default. */
+  private fetchFor(vendor: SubscriptionVendor): typeof fetch {
+    const provider: SubscriptionProvider = vendor === 'codex' ? 'chatgpt-sub' : vendor === 'antigravity' ? 'google-sub' : 'grok-sub'
+    return this.fetchForProvider?.(provider) ?? fetch
+  }
 
   /** Read a vendor's stored blob, or undefined when signed out. */
   async readBlob(vendor: SubscriptionVendor): Promise<SubscriptionBlob | undefined> {
@@ -143,26 +165,106 @@ export class SubscriptionManager {
   }
 
   /**
+   * Close every OAuth loopback and drop login state that has not reached
+   * token exchange. Waits until each port is free. In-flight exchanges keep
+   * running: the loopback ignores abort once the callback has been accepted.
+   * Plugin unload awaits this so disable does not leave 1455/56121/51121 bound.
+   */
+  dispose(): Promise<void> {
+    this.unload.abort()
+    const running = [...this.sessions.values()]
+    this.sessions.clear()
+    return Promise.all(running.map(session => session.done.then(() => undefined, () => undefined))).then(() => undefined)
+  }
+
+  /**
    * Begin a login: registers PKCE state, starts the loopback catch server on
    * the vendor-fixed redirect port, and returns the authorize URL for the
    * browser to open. Completion lands in the loopback callback.
+   *
+   * The URL is withheld until the port is bound, and listen errors such as
+   * EADDRINUSE propagate to the login route. Same-vendor calls run one at a
+   * time: the later call observes the earlier session and replaces it, so two
+   * overlapping POSTs cannot each bind and then drop the winner from tracking.
    */
   async beginLogin(vendor: SubscriptionVendor): Promise<{ url: string }> {
+    const previous = this.loginTails.get(vendor) ?? Promise.resolve({ url: '' })
+    const run = previous.then(() => undefined, () => undefined).then(() => this.openLogin(vendor))
+    this.loginTails.set(vendor, run)
+    try {
+      return await run
+    } finally {
+      if (this.loginTails.get(vendor) === run) this.loginTails.delete(vendor)
+    }
+  }
+
+  /** Bind one vendor login after any earlier beginLogin for that vendor has settled. */
+  private async openLogin(vendor: SubscriptionVendor): Promise<{ url: string }> {
+    if (this.unload.signal.aborted) throw new Error('loopback aborted')
+    await this.cancelVendor(vendor)
+    if (this.unload.signal.aborted) throw new Error('loopback aborted')
     const redirectUri = vendor === 'codex' ? CODEX_REDIRECT_URI
       : vendor === 'antigravity' ? ANTIGRAVITY_REDIRECT_URI
       : GROK_REDIRECT_URI
     const pkce = await createPkce()
+    if (this.unload.signal.aborted) throw new Error('loopback aborted')
+    // Synchronous from here through listen(): unload during an await above
+    // already threw, and a dispose() call cannot interleave before the session is tracked.
     this.pending.set(pkce.state, { vendor, pkce })
     const url = vendor === 'codex' ? codexAuthorizeUrl(codexConfig(), pkce)
       : vendor === 'antigravity' ? antigravityAuthorizeUrl(antigravityConfig(), pkce)
       : grokAuthorizeUrl(grokConfig(), pkce)
-    // The catch server must be listening before the browser opens, otherwise
-    // the redirect to localhost:<port> hits a dead port and the login hangs.
-    startLoopback({
+    const controller = new AbortController()
+    const unlink = linkAbort(this.unload.signal, controller)
+    const loop = startLoopback({
       redirectUri,
-      onCode: async params => await this.completeLoginFromCallback(vendor, params.get('code') ?? '', params.get('state') ?? ''),
-    }).catch(() => { /* the HTTP response already carries the failure */ })
+      signal: controller.signal,
+      onCode: async params => {
+        try {
+          return await this.completeLoginFromCallback(vendor, params.get('code') ?? '', params.get('state') ?? '')
+        } finally {
+          // Drop this attempt's row on every exit, including a rejected code
+          // exchange. A callback that already passed the pending read keeps
+          // its local PKCE and still writes the blob.
+          this.pending.delete(pkce.state)
+        }
+      },
+    })
+    const session: LoginSession = { state: pkce.state, controller, done: loop.done }
+    this.sessions.set(vendor, session)
+    void loop.done.then(() => undefined, () => {
+      this.pending.delete(pkce.state)
+    }).finally(() => {
+      unlink()
+      if (this.sessions.get(vendor) === session) this.sessions.delete(vendor)
+    })
+    try {
+      await loop.ready
+    } catch (error) {
+      this.pending.delete(pkce.state)
+      await loop.done.then(() => undefined, () => undefined)
+      if (this.sessions.get(vendor) === session) this.sessions.delete(vendor)
+      throw error
+    }
     return { url }
+  }
+
+  /**
+   * Stop this vendor's current loopback and wait until its port is free.
+   * The session stays tracked for that wait: once the callback has been
+   * accepted, abort does not cancel token exchange, and plugin unload must
+   * still be able to see the server and wait for it to close.
+   */
+  private async cancelVendor(vendor: SubscriptionVendor): Promise<void> {
+    const existing = this.sessions.get(vendor)
+    if (existing === undefined) return
+    existing.controller.abort()
+    try {
+      await existing.done
+    } catch {
+      this.pending.delete(existing.state)
+    }
+    if (this.sessions.get(vendor) === existing) this.sessions.delete(vendor)
   }
 
   /** Loopback callback: validate state, exchange the code, store the blob. */
@@ -172,12 +274,12 @@ export class SubscriptionManager {
     if (row === undefined || row.vendor !== vendor) throw new Error('login session expired; start again')
     this.pending.delete(state)
     const blob = vendor === 'codex'
-      ? await codexExchangeCode(codexConfig(), row.pkce, code)
+      ? await codexExchangeCode(codexConfig(), row.pkce, code, this.fetchFor(vendor))
       : vendor === 'antigravity'
-        ? await antigravityExchangeCode(antigravityConfig(), row.pkce, code)
-        : await grokExchangeCode(grokConfig(), row.pkce, code)
+        ? await antigravityExchangeCode(antigravityConfig(), row.pkce, code, this.fetchFor(vendor))
+        : await grokExchangeCode(grokConfig(), row.pkce, code, this.fetchFor(vendor))
     await this.saveBlob(vendor, blob)
-    return `<!doctype html><meta charset="utf-8"><title>dsh-image-gen</title><p lang="zh-CN">${providerNameOf(vendor)} 登录成功（${escapeHtml(blob.email)}），可以关闭此页返回设置。</p><p lang="en">${providerNameOf(vendor)} sign-in successful (${escapeHtml(blob.email)}). You can close this page and return to settings.</p>`
+    return `<!doctype html><meta charset="utf-8"><title>dsh-image-gen</title><p lang="zh-CN">${providerNameOf(vendor)} 登录成功（${escapeHtml(blob.email)}），可以关闭此页返回设置。</p><p lang="en">${providerNameOf(vendor, 'en')} sign-in successful (${escapeHtml(blob.email)}). You can close this page and return to settings.</p>`
   }
 
   /** Sign out: clear the blob and the caches. No other setting changes. */
@@ -197,7 +299,7 @@ export class SubscriptionManager {
    * stored one is expired (or expiring within the skew window). Single-flight
    * per vendor so concurrent generate calls share one refresh.
    */
-  async ensureFresh(vendor: SubscriptionVendor): Promise<SubscriptionBlob> {
+  async ensureFresh(vendor: SubscriptionVendor, fetchImpl: typeof fetch = this.fetchFor(vendor)): Promise<SubscriptionBlob> {
     const blob = await this.readBlob(vendor)
     if (blob === undefined) throw notLoggedInError(vendor)
     if (blob.refreshToken.length === 0) return blob
@@ -206,9 +308,9 @@ export class SubscriptionManager {
     const inflight = this.refreshLocks.get(vendor)
     if (inflight !== undefined) return inflight
     const refresh = (async () => {
-      const next = vendor === 'codex' ? await codexRefresh(blob)
-        : vendor === 'antigravity' ? await antigravityRefresh(blob)
-        : await grokRefresh(blob)
+      const next = vendor === 'codex' ? await codexRefresh(blob, fetchImpl)
+        : vendor === 'antigravity' ? await antigravityRefresh(blob, fetchImpl)
+        : await grokRefresh(blob, fetchImpl)
       const merged: SubscriptionBlob = {
         ...next,
         refreshToken: next.refreshToken.length > 0 ? next.refreshToken : blob.refreshToken,
@@ -231,7 +333,8 @@ export class SubscriptionManager {
     signal?: AbortSignal
   }): Promise<Array<{ b64_json: string; revisedPrompt?: string; reportedQuality?: string }>> {
     const { vendor, prompt } = options
-    const session = await this.ensureFresh(vendor)
+    const fetchImpl = this.fetchFor(vendor)
+    const session = await this.ensureFresh(vendor, fetchImpl)
     const text = prompt.trim()
     if (text.length === 0) throw new Error('prompt must be a non-empty string')
     const references = options.referenceImages ?? []
@@ -242,10 +345,11 @@ export class SubscriptionManager {
     // Antigravity speaks the Gemini contents protocol, not OpenAI-style
     // generations; it gets its own wire call and skips the shared shape below.
     if (vendor === 'antigravity') {
-      const projectContext = await this.ensureAntigravityProject(session, options.signal)
+      const projectContext = await this.ensureAntigravityProject(session, fetchImpl, options.signal)
       const aspectRatio = antigravityAspectRatioOf(options.size)
       const result = await antigravityGenerateImage({
         blob: session,
+        fetchImpl,
         projectId: projectContext.projectId,
         projectContext,
         prompt: text,
@@ -297,7 +401,7 @@ export class SubscriptionManager {
       }
     }
 
-    const response = await fetch(url, {
+    const response = await fetchImpl(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
@@ -323,11 +427,11 @@ export class SubscriptionManager {
    * Antigravity generation envelope needs. Re-resolved when the account
    * signs out or a different account logs in.
    */
-  private async ensureAntigravityProject(blob: SubscriptionBlob, signal?: AbortSignal): Promise<AntigravityProjectContext> {
+  private async ensureAntigravityProject(blob: SubscriptionBlob, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<AntigravityProjectContext> {
     const cacheKey = blob.refreshToken.length > 0 ? blob.refreshToken : blob.accessToken.slice(0, 32)
     const cached = this.projectCache.get(cacheKey)
     if (cached !== undefined) return cached
-    const context = await antigravityResolveProjectContext(blob, signal)
+    const context = await antigravityResolveProjectContext(blob, signal, fetchImpl)
     // A failed discovery must not freeze a made-up project until logout.
     if (context.source === 'account') this.projectCache.set(cacheKey, context)
     return context
@@ -408,6 +512,17 @@ function extractErrorMessage(payload: unknown): string | undefined {
   if (typeof row.message === 'string') return row.message
   if (typeof row.code === 'string') return row.code
   return undefined
+}
+
+/** Forward parent unload to one login. Returns a remover for when that login settles. */
+function linkAbort(parent: AbortSignal, child: AbortController): () => void {
+  if (parent.aborted) {
+    child.abort()
+    return () => {}
+  }
+  const onAbort = () => { child.abort() }
+  parent.addEventListener('abort', onAbort)
+  return () => { parent.removeEventListener('abort', onAbort) }
 }
 
 function notLoggedInError(vendor: SubscriptionVendor): Error {

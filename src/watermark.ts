@@ -1,7 +1,7 @@
 /** Visible-watermark contracts, resolved separately for generation and editing. */
 import type { Config } from './config.js'
 import type { CompatEditFormat } from './openai-compatible.js'
-import type { StudioOption, StudioProvider, StudioWatermark, StudioWatermarkCapability } from './shared.js'
+import { isDashScopeImageModel, type StudioOption, type StudioProvider, type StudioWatermark, type StudioWatermarkCapability } from './shared.js'
 
 type Mode = 'generate' | 'edit'
 type WatermarkField = 'watermark' | 'watermark_enabled' | 'parameters.watermark'
@@ -43,9 +43,11 @@ function officialContract(config: Config, mode: Mode): 'sensenova' | 'qwen' | un
 export function compatEditFormat(config: Config): CompatEditFormat {
   try {
     const url = new URL(config.openaiCompatBaseURL ?? '')
-    if (url.protocol === 'https:' && !url.port && !url.search && !url.hash
-      && (url.hostname === 'api.siliconflow.cn' || url.hostname === 'api.siliconflow.com')
-      && url.pathname.replace(/\/+$/, '') === '/v1') return 'siliconflowJson'
+    const official = url.protocol === 'https:' && !url.port && !url.search && !url.hash && url.pathname.replace(/\/+$/, '') === '/v1'
+    if (official && (url.hostname === 'api.siliconflow.cn' || url.hostname === 'api.siliconflow.com')) return 'siliconflowJson'
+    // ModelScope API-Inference only runs image jobs as async tasks (#140), so
+    // its official address selects the task flow without a settings choice.
+    if (official && url.hostname === 'api-inference.modelscope.cn') return 'modelscopeAsync'
   } catch { /* Custom relays can select the protocol explicitly. */ }
   const contract = officialContract(config, 'edit')
   if (contract === 'sensenova') return 'jsonImageUrlArray'
@@ -96,7 +98,7 @@ export function watermarkProfile(config: Config, provider: StudioProvider, model
   watermarkOptions?: StudioOption[]
 } {
   const capability = (mode: Mode): StudioWatermarkCapability => {
-    if (provider === 'seedream' || (provider === 'dashscope' && /^qwen-image(?:$|-)/.test(model))) return { status: 'supported' }
+    if (provider === 'seedream' || (provider === 'dashscope' && isDashScopeImageModel(model))) return { status: 'supported' }
     if (provider === 'openai-compat') return compatWatermarkField(config, mode) === undefined
       ? { status: 'unknown', reason: mode === 'edit' && configuredField(config.openaiCompatEditExtra) !== undefined ? 'edit-format' : 'channel-unconfirmed' }
       : { status: 'supported' }

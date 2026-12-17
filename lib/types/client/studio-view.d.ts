@@ -1,6 +1,5 @@
 import { type FC } from 'react';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
-import { type GalleryItem } from './gallery-store.js';
 import type { LocaleService } from './gallery-view.js';
 export interface StudioReferenceItem {
     id: string;
@@ -14,11 +13,6 @@ export interface StudioWorkspaceProps {
     title?: string | undefined;
     sessionIds?: readonly string[] | undefined;
 }
-/**
- * The selection after the gallery reloaded: the fresh record of a saved item,
- * null for a saved item that was deleted, and an unsaved result unchanged.
- */
-export declare function keepSelection(current: GalleryItem, next: readonly GalleryItem[], previousIds: ReadonlySet<string> | undefined): GalleryItem | null;
 export declare const StudioView: FC<{
     locale?: LocaleService | undefined;
     /** Host credential-change notifier; re-reads provider sign-in state silently. */
@@ -44,5 +38,8 @@ export declare const StudioView: FC<{
     showInfiniteCanvasHint?: boolean;
     onInitialPromptApplied?(): void;
     onInitialReferenceApplied?(): void;
+    /** Nonce asking the workbench to open the infinite canvas once. */
+    openInfiniteCanvasRequest?: number | undefined;
+    onOpenInfiniteCanvasApplied?(): void;
     onOpenInspiration?(): void;
 }>;
